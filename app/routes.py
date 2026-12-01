@@ -22,6 +22,10 @@ from .sync.envision_apg_sync import (
     run_sync_once_return_summary,
     apg_login,
     apg_get_plan_list,
+    _first_any,
+    _apg_plan_eobt_key_from_row,
+    _apg_plan_eet,
+    IATA_TO_ICAO,
     APG_EMAIL,
     APG_PASSWORD,
     update_apg_plan_from_dcs_row,
@@ -247,12 +251,35 @@ def _manual_link_plan_options() -> list[dict]:
             plan_id = int(plan_id)
         except (TypeError, ValueError):
             continue
-        flight = plan.get("flight_number") or plan.get("flightNumber") or plan.get("flight") or plan.get("callsign") or "Unknown flight"
-        dep = plan.get("adep") or plan.get("departure") or plan.get("departure_airport") or "---"
-        ades = plan.get("ades") or plan.get("destination") or plan.get("arrival_airport") or "---"
-        etd = plan.get("eobt") or plan.get("etd") or plan.get("departure_time") or plan.get("date") or ""
-        reg = plan.get("registration") or plan.get("aircraft_registration") or ""
-        options.append({"id": plan_id, "flight": str(flight), "dep": str(dep), "ades": str(ades), "etd": str(etd), "reg": str(reg)})
+        flight = _first_any(plan, "flight_no", "flightNo", "flight_number", "flightNumber", "callsign", "callSign", "flight") or "Unknown flight"
+        dep = _first_any(plan, "adep", "dep", "from", "origin", "departure", "departure_airport", "departure_aerodrome", "departureAerodrome") or "---"
+        ades = _first_any(plan, "ades", "dest", "to", "destination", "arrival", "arrival_airport", "arrival_aerodrome", "arrivalAerodrome") or "---"
+        etd = _first_any(plan, "eobt", "eobt_utc", "eobtUtc", "etd", "departure_time", "departureTime", "date") or ""
+        reg = _first_any(plan, "registration", "aircraft_registration", "aircraftRegistration", "reg") or ""
+        etd_key = _apg_plan_eobt_key_from_row(plan)
+        def local_time(value):
+            if not value:
+                return None
+            try:
+                parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=ZoneInfo("Pacific/Auckland"))
+                return parsed.astimezone(ZoneInfo("Pacific/Auckland"))
+            except (ValueError, TypeError):
+                return None
+        etd_nz = local_time(etd_key or etd)
+        eta_nz = local_time(_first_any(plan, "eta", "eta_utc", "etaUtc", "arrival_time", "arrivalTime", "estimated_arrival", "estimatedArrival"))
+        eta_estimated = False
+        if eta_nz is None and etd_nz is not None:
+            eet = _apg_plan_eet(plan)
+            if eet is not None and eet > 0:
+                eta_nz = (etd_nz.astimezone(timezone.utc) + timedelta(minutes=eet)).astimezone(ZoneInfo("Pacific/Auckland"))
+                eta_estimated = True
+        options.append({"id": plan_id, "flight": str(flight), "dep": str(dep), "ades": str(ades), "etd": str(etd), "reg": str(reg),
+                        "dep_iata": next((iata for iata, icao in IATA_TO_ICAO.items() if icao == str(dep).upper()), str(dep)),
+                        "etd_local": etd_nz.isoformat() if etd_nz else None,
+                        "eta_local": eta_nz.isoformat() if eta_nz else None,
+                        "eta_estimated": eta_estimated})
     return sorted(options, key=lambda item: (item["etd"], item["flight"], item["id"]), reverse=True)
 
 
