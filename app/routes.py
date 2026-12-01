@@ -3523,6 +3523,8 @@ def _cargo_allocation_payload(row: FlightCargoAllocation | None) -> dict:
     return {
         "allocations": parsed(row.allocations_json) if row else [],
         "atr_rows": parsed(row.atr_rows_json) if row else [],
+        "jumpseat_occupied": bool(row.jumpseat_occupied) if row else False,
+        "jumpseat_weight_kg": float((db.session.get(AppConfig, 1) or AppConfig()).jumpseat_weight_kg or 86),
         "revision": int(row.revision or 0) if row else 0,
         "updated_at": row.updated_at.isoformat() + "Z" if row and row.updated_at else None,
     }
@@ -3566,6 +3568,10 @@ def api_dcs_cargo_allocation(flight_id: str):
         row = FlightCargoAllocation(envision_flight_id=flight_id, created_at=now, revision=0)
     row.allocations_json = json.dumps(clean_allocations)
     row.atr_rows_json = json.dumps(clean_atr_rows)
+    if "jumpseat_occupied" in data:
+        if not isinstance(data["jumpseat_occupied"], bool):
+            return jsonify({"ok": False, "error": "Invalid jumpseat selection"}), 400
+        row.jumpseat_occupied = data["jumpseat_occupied"]
     row.revision = int(row.revision or 0) + 1
     row.updated_at = now
     db.session.add(row)
@@ -3579,13 +3585,21 @@ def api_dcs_freight_settings():
     if cfg is None:
         cfg = AppConfig(id=1)
     if request.method == "PUT":
+        from .views import _current_apg_user
+        user = _current_apg_user()
+        if not user or not user.is_admin:
+            return jsonify({"ok": False, "error": "Admin access required"}), 403
         data = request.get_json(silent=True) or {}
         try:
+            jump_weight = float(data.get("jumpseat_weight_kg", cfg.jumpseat_weight_kg or 86))
+            if not 1 <= jump_weight <= 300:
+                raise ValueError()
             value = float(data.get("seat_bag_tare_kg"))
         except (TypeError, ValueError):
             return jsonify({"ok": False, "error": "Seat-bag weight must be a number"}), 400
         if value < 0 or value > 100:
             return jsonify({"ok": False, "error": "Seat-bag weight must be between 0 and 100 kg"}), 400
+        cfg.jumpseat_weight_kg = jump_weight
         cfg.seat_bag_tare_kg = value
         FlightFreightAllocation.query.update({
             FlightFreightAllocation.tare_kg: value,
@@ -3594,7 +3608,7 @@ def api_dcs_freight_settings():
         })
         db.session.add(cfg)
         db.session.commit()
-    return jsonify({"ok": True, "seat_bag_tare_kg": float(cfg.seat_bag_tare_kg if cfg.seat_bag_tare_kg is not None else 7.0)})
+    return jsonify({"ok": True, "seat_bag_tare_kg": float(cfg.seat_bag_tare_kg if cfg.seat_bag_tare_kg is not None else 7.0), "jumpseat_weight_kg": float(cfg.jumpseat_weight_kg if cfg.jumpseat_weight_kg is not None else 86.0)})
 
 @api_bp.post("/dcs/push_to_apg")
 def api_dcs_push_to_apg():
@@ -3669,6 +3683,7 @@ def api_dcs_push_to_apg():
             if front and not allocation["override"]: return jsonify({"ok": False, "error": f"Passenger seated immediately in front at {', '.join(front)}. Override or move the seat bag."}), 409
             seat_freight_loads.extend({"seat": seat, "mass_kg": allocation["per_seat_kg"]} for seat in allocation["seats"])
 
+    cargo_row = FlightCargoAllocation.query.filter_by(envision_flight_id=str(envision_flight_id)).first() if envision_flight_id is not None else None
     charter_passenger_weights = None
     if envision_flight_id is not None and CharterManifest.query.filter_by(envision_flight_id=str(envision_flight_id)).first():
         charter_passenger_weights = _charter_passenger_weights()
@@ -3728,6 +3743,7 @@ def api_dcs_push_to_apg():
             cargo_mass_kg=cargo_mass_kg,
             seat_freight_loads=seat_freight_loads,
             passenger_weights=charter_passenger_weights,
+            jumpseat_load=(float((db.session.get(AppConfig, 1) or AppConfig()).jumpseat_weight_kg or 86) if cargo_row.jumpseat_occupied else 0.0) if cargo_row is not None and reg.replace("-", "") == "ZKCIW" else None,
             preview_only=preview_only,
         )
     except Exception as e:
@@ -4284,7 +4300,7 @@ def api_apg_plan_cargo_summary(plan_id: int):
             continue
         if low in {"bem", "bew", "basic empty", "basic empty weight", "empty aircraft"}:
             continue
-        if low.startswith("passenger "):
+        if low.startswith("passenger ") or low == "jumpseat":
             continue
         fixed_operational_mass += mass
 

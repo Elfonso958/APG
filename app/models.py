@@ -390,6 +390,7 @@ class AppConfig(db.Model):
     interval_sec = db.Column(db.Integer, default=300, nullable=False)  # default 5 min
     apg_create_ahead_hours = db.Column(db.Integer, default=48, nullable=False)
     seat_bag_tare_kg = db.Column(db.Float, default=7.0, nullable=False)
+    jumpseat_weight_kg = db.Column(db.Float, default=86.0, nullable=False)
     seat_bag_exit_rows_json = db.Column(db.Text, default="{}", nullable=False)
     seatmap_config_json = db.Column(db.Text, default="{}", nullable=False)
     charter_passenger_weights_json = db.Column(db.Text, default="{}", nullable=False)
@@ -426,6 +427,7 @@ class FlightCargoAllocation(db.Model):
     envision_flight_id = db.Column(db.String(32), unique=True, index=True, nullable=False)
     allocations_json = db.Column(db.Text, nullable=False, default="[]")
     atr_rows_json = db.Column(db.Text, nullable=False, default="[]")
+    jumpseat_occupied = db.Column(db.Boolean, nullable=False, default=False)
     revision = db.Column(db.Integer, nullable=False, default=1)
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)

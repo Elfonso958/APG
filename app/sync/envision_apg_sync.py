@@ -3816,6 +3816,7 @@ def update_apg_plan_from_dcs_row(
     cargo_mass_kg: float | None = None,
     seat_freight_loads: list[dict] | None = None,
     passenger_weights: dict[str, float] | None = None,
+    jumpseat_load: float | None = None,
     preview_only: bool = False,
 ) -> dict:
     """
@@ -3850,6 +3851,14 @@ def update_apg_plan_from_dcs_row(
     # --- 2) Apply DCS passengers onto APG passenger rows ---
     aircraft_reg = _extract_aircraft_reg(dcs_flight, plan)
     apply_dcs_passengers_to_apg_rows(loading, dcs_flight, aircraft_reg=aircraft_reg, passenger_weights=passenger_weights)
+    if jumpseat_load is not None:
+        stations = [st for st in loading if str(st.get("label") or "").strip().lower() == "jumpseat"]
+        if len(stations) != 1:
+            raise ValueError("APG plan must contain exactly one Jumpseat station")
+        stations[0]["items"] = []
+        load = stations[0].setdefault("customLoad", {})
+        load.update(mass=float(jumpseat_load), pob_count=1 if jumpseat_load > 0 else 0)
+        load.setdefault("volume", 0)
 
     # Seat-bag freight is persisted separately from DCS passengers and added
     # after passenger weights have reset the APG loading stations.
@@ -3926,7 +3935,7 @@ def update_apg_plan_from_dcs_row(
         txt = (label or "").strip().lower()
         if not txt:
             return False
-        if any(key in txt for key in ("cargo", "hold", "baggage")):
+        if re.fullmatch(r"zone\s*a", txt) or any(key in txt for key in ("cargo", "hold", "baggage")):
             return True
         return is_atr_row_layout and _is_atr_row_station_label(label)
 

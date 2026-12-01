@@ -97,6 +97,7 @@
         {% if 'crew_briefing' in apg_permissions %}<a class="btn btn-ghost view-link" href="{{ url_for('ui.dcs_crew_briefing', date=day.isoformat()) }}">Crew Briefing</a>{% endif %}
         {% if 'charter_checkin' in apg_permissions %}<a class="btn btn-ghost view-link" href="{{ url_for('ui.dcs_charter_checkin', date=day.isoformat()) }}">Charter Check-in</a>{% endif %}
         {% if apg_current_user %}<a class="btn btn-ghost view-link" href="{{ url_for('ui.ops_charter_briefs') }}">Charter Briefs</a>{% endif %}
+        {% if apg_is_admin %}<button id="cargoAdminSettingsBtn" class="btn btn-ghost view-link" type="button">Cargo Settings</button>{% endif %}
         {% if apg_is_admin %}<button id="seatBagConfigBtn" class="btn btn-ghost view-link" type="button">Seatmap Config</button>{% endif %}
         {% if apg_is_admin %}<button id="envSwitchBtn" class="btn btn-ghost view-link" type="button">Envision Test</button>{% endif %}
         {% endif %}
@@ -390,6 +391,7 @@
           <input id="seatBagTareKg" class="form-control" type="number" min="0" max="100" step="0.1" value="7.0">
           <small>This is one shared tare weight for the complete allocation, regardless of how many seats are selected.</small>
         </label>
+        <label class="cargo-field"><span>Jumpseat passenger weight (kg)</span><input id="jumpseatWeightKg" class="form-control" type="number" min="1" max="300" step="0.1" value="86" required></label>
         <div class="dialog-actions">
           <button id="saveFreightSettings" class="btn btn-primary" type="button">Save Settings</button>
         </div>
@@ -431,7 +433,7 @@
         <label id="seatBagOverrideWrap" class="switch" hidden><input id="seatBagOverride" type="checkbox"><span>Override passenger-in-front warning</span></label>
         <label class="cargo-field">
           <span>Cargo weight (kg)</span>
-          <input id="seatBagFreightKg" class="form-control" type="number" min="0" step="0.1" value="0">
+          <input id="seatBagFreightKg" class="form-control" type="text" inputmode="decimal" pattern="[0-9]+([.][0-9]+)?" required value="0">
         </label>
         <div id="seatBagWeightCalculation" class="freight-calculation"></div>
         <div class="dialog-actions">

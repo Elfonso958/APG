@@ -139,6 +139,8 @@
   const btnCargoRefresh = document.getElementById("btnCargoRefresh");
   const freightSettingsDialog = document.getElementById("freightSettingsDialog");
   const seatBagTareKg = document.getElementById("seatBagTareKg");
+  const jumpseatWeightKg = document.getElementById("jumpseatWeightKg");
+  const cargoAdminSettingsBtn = document.getElementById("cargoAdminSettingsBtn");
   const saveFreightSettings = document.getElementById("saveFreightSettings");
   const seatBagWeightDialog = document.getElementById("seatBagWeightDialog");
   const seatBagWeightTitle = document.getElementById("seatBagWeightTitle");
@@ -339,6 +341,8 @@
       row.left_freight_kg = Number(saved.left_freight_kg || 0);
       row.right_freight_kg = Number(saved.right_freight_kg || 0);
     });
+    f.jumpseatOccupied = Boolean(data.jumpseat_occupied);
+    f.jumpseatWeightKg = Number(data.jumpseat_weight_kg ?? 86);
     f.cargoAllocationRevision = Number(data.revision || 0);
     f.cargoAllocationStale = false;
     cacheCargoAllocationsForFlight(f);
@@ -357,6 +361,7 @@
     if (!f?.envision_flight_id || !cargoAllocationUrlTemplate) return;
     const body = {
       expected_revision: Number(f.cargoAllocationRevision || 0),
+      jumpseat_occupied: Boolean(f.jumpseatOccupied),
       allocations: (f.apgCargoAllocations || []).map((row) => ({ label: row.label, baggage_kg: Number(row.baggage_kg || 0), freight_kg: Number(row.freight_kg || 0) })),
       atr_rows: (f.apgAtrRowFreightAllocations || []).map((row) => ({ label: row.label, left_freight_kg: Number(row.left_freight_kg || 0), right_freight_kg: Number(row.right_freight_kg || 0) })),
     };
@@ -2081,6 +2086,7 @@
     const txt = String(label || "").trim().toLowerCase();
     if (!txt) return false;
     if (txt.startsWith("passenger ")) return false;
+    if (/^zone\s*a$/.test(txt)) return true;
     return txt.includes("cargo") || txt.includes("hold") || txt.includes("baggage");
   }
 
@@ -2153,7 +2159,7 @@
     const rowStations = stations.filter((st) => isApgRowStationLabel(st.label));
     const specificStations = cargoStations.filter((st) => {
       const txt = st.label.toLowerCase();
-      return txt.includes("hold") || txt.includes("cargo");
+      return txt.includes("hold") || txt.includes("cargo") || /^zone\s*a$/.test(txt);
     });
     const preferredCargo = specificStations.length ? specificStations : cargoStations;
     return preferredCargo.concat(rowStations);
@@ -2351,7 +2357,7 @@
     const dow = Number(summary?.weights?.dow?.current || 0);
     const bow = Number(summary?.weights?.bow?.current || 0);
     const fixedOperationalMass = Number(summary?.fixed_operational_mass || 0);
-    const dcsPaxMass = estimateDcsPassengerMass(f);
+    const dcsPaxMass = estimateDcsPassengerMass(f) + (f.jumpseatOccupied ? Number(f.jumpseatWeightKg ?? 86) : 0);
     const allocatedBaggage = cargoTotals.baggageTotal;
     const freight = cargoTotals.freightTotal;
     const apgZfw = Number(summary?.weights?.zfw?.current || 0);
@@ -2572,7 +2578,7 @@
     removeSeatBag.hidden = !editingSaved;
     updateSeatBagModalCalculation();
     seatBagWeightDialog.showModal();
-    queueMicrotask(() => seatBagFreightKg.focus());
+    queueMicrotask(() => { seatBagFreightKg.focus(); seatBagFreightKg.select(); });
   }
 
   function openFreightHoldWeightModal(f, row) {
@@ -2590,7 +2596,7 @@
     removeSeatBag.hidden = true;
     updateSeatBagModalCalculation();
     seatBagWeightDialog.showModal();
-    queueMicrotask(() => seatBagFreightKg.focus());
+    queueMicrotask(() => { seatBagFreightKg.focus(); seatBagFreightKg.select(); });
   }
 
   function renderCargoEditor(f) {
@@ -2791,7 +2797,7 @@
     rows.forEach((row) => {
       const label = String(row.label || "").trim().toUpperCase();
       if (normalizedReg === "ZKCIZ" && /REAR\s+CARGO\s+IN\s+AFT\s+GALLEY/.test(label)) return;
-      if (isSaabFreightMap && (/^(?:CARGO\s*)?[BC]\s*\d+$/.test(label) || /^(?:CARGO\s*)?0$/.test(label))) {
+      if (isSaabFreightMap && (/^(?:CARGO\s*)?(?:A|[BC]\s*\d+)$/.test(label) || /^ZONE\s*A$/.test(label) || /^(?:CARGO\s*)?0$/.test(label))) {
         saabZoneRows.push(row);
         return;
       }
@@ -2802,6 +2808,7 @@
     const holdsAt = (key) => (holdsByLocation.get(key) || []).map((row) => mapHold(row)).join("");
     const saabZoneSort = (row) => {
       const label = String(row.label || "").toUpperCase();
+      if (/^(?:(?:CARGO|ZONE)\s*)?A$/.test(label)) return -1;
       const match = label.match(/^(?:CARGO\s*)?([BC])\s*(\d+)$/);
       if (match) return (match[1] === "B" ? 0 : 2000) + Number(match[2]);
       return 1000; // Cargo 0: after B zones and before C zones.
@@ -2823,6 +2830,7 @@
     const aftAircraftLoads = isAtrFreightMap
       ? atrHoldRow("aft")
       : `${saabZonesHtml}${holdsAt("aft-left")}${holdsAt("aft-center")}${holdsAt("aft-right")}`;
+    const ciwJumpseat = normalizedReg === "ZKCIW" ? `<label class="cargo-field"><span><input type="checkbox" data-ciw-jumpseat ${f.jumpseatOccupied ? "checked" : ""}> Jumpseat passenger</span><small>Adds one passenger at the configured weight when submitted to APG.</small></label>` : "";
     const cargoSummaryHtml = isFullFreighter ? `
       <div class="cargo-summary-strip is-freighter">
         <div class="cargo-summary-item cargo-summary-item-emphasis">
@@ -2856,6 +2864,7 @@
           </div>
           ${renderCargoTrimBar(f)}
         </div>
+        ${ciwJumpseat}
         ${cargoSummaryHtml}
       </div>
     ` : '<div class="muted">A cargo seat map is not available for this aircraft type.</div>';
@@ -2867,6 +2876,10 @@
         </div>
       </div>
     `;
+    host.querySelector("[data-ciw-jumpseat]")?.addEventListener("change", async (event) => {
+      f.jumpseatOccupied = event.target.checked;
+      try { await persistCargoAllocation(f); renderCargoWeightsSummary(f); } catch (err) { f.jumpseatOccupied = !event.target.checked; event.target.checked = f.jumpseatOccupied; alert(err.message || String(err)); }
+    });
     host.querySelectorAll("[data-cargo-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
         f.apgCargoEditorTab = btn.getAttribute("data-cargo-tab") || "holds";
@@ -2970,12 +2983,7 @@
       else button.classList.add("selected");
       updateFreightCalculation();
     }));
-    host.querySelector("[data-freight-settings]")?.addEventListener("click", async () => {
-      const resp = await fetch(freightSettingsUrl);
-      const data = await resp.json();
-      seatBagTareKg.value = Number(data.seat_bag_tare_kg ?? 7).toFixed(1);
-      freightSettingsDialog.showModal();
-    });
+    host.querySelector("[data-freight-settings]")?.addEventListener("click", openCargoSettings);
     host.querySelector("[data-convert-freight]")?.addEventListener("click", async (event) => {
       const seats = [...host.querySelectorAll("[data-freight-seat].selected")].map((node) => node.dataset.freightSeat);
       if (!isCompleteFreightPairSelection(seats)) return;
@@ -6108,10 +6116,21 @@
     finally { saveSeatBagConfig.disabled = false; }
   });
   if (seatBagExitRowsUrl) fetch(seatBagExitRowsUrl).then((response) => response.ok ? response.json() : null).then((data) => { if (data?.ok) applySeatmapConfig(data); }).catch(() => {});
+  async function openCargoSettings() {
+    try {
+      const resp = await fetch(freightSettingsUrl);
+      const data = await resp.json();
+      if (!resp.ok || data.ok === false) throw new Error(data.error || "Unable to load settings");
+      seatBagTareKg.value = Number(data.seat_bag_tare_kg ?? 7).toFixed(1);
+      jumpseatWeightKg.value = Number(data.jumpseat_weight_kg ?? 86).toFixed(1);
+      freightSettingsDialog.showModal();
+    } catch (err) { alert(err.message || String(err)); }
+  }
+  cargoAdminSettingsBtn?.addEventListener("click", openCargoSettings);
   if (saveFreightSettings) saveFreightSettings.addEventListener("click", async () => {
     saveFreightSettings.disabled = true;
     try {
-      const resp = await fetch(freightSettingsUrl, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seat_bag_tare_kg: Number(seatBagTareKg.value) }) });
+      const resp = await fetch(freightSettingsUrl, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seat_bag_tare_kg: Number(seatBagTareKg.value), jumpseat_weight_kg: Number(jumpseatWeightKg.value) }) });
       const data = await resp.json();
       if (!resp.ok || data.ok === false) throw new Error(data.error || "Unable to save settings");
       freightSettingsDialog.close();
@@ -6123,10 +6142,17 @@
     } catch (err) { alert(err.message || String(err)); }
     finally { saveFreightSettings.disabled = false; }
   });
-  if (seatBagFreightKg) seatBagFreightKg.addEventListener("input", updateSeatBagModalCalculation);
+  if (seatBagFreightKg) {
+    seatBagFreightKg.addEventListener("input", updateSeatBagModalCalculation);
+    seatBagFreightKg.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      if (seatBagFreightKg.reportValidity() && !saveSeatBagWeight.disabled) saveSeatBagWeight.click();
+    });
+  }
   if (saveSeatBagWeight) saveSeatBagWeight.addEventListener("click", async () => {
     const f = seatBagWeightFlight;
-    if (!f) return;
+    if (!f || !seatBagFreightKg.reportValidity()) return;
     if (seatBagWeightMode === "hold") {
       if (!freightHoldWeightRow) return;
       freightHoldWeightRow.freight_kg = Math.max(0, Number(seatBagFreightKg.value || 0));
