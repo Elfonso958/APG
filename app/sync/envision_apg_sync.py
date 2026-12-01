@@ -4008,6 +4008,14 @@ def update_apg_plan_from_dcs_row(
         },
     }
 
+    # Draft edits require the aircraft ID; APG accepts a minimal mass-and-balance
+    # update without it only after the plan has left draft status.
+    if str(plan.get("stage") or plan.get("status") or "").strip().lower() == "draft":
+        aircraft_id = plan.get("aircraft_id") or plan.get("aircraftId")
+        if not aircraft_id:
+            raise ValueError("APG draft plan has no aircraft ID; unable to update its load.")
+        edit_payload["aircraft_id"] = aircraft_id
+
     # --- 5) Build a debug summary so we can see what happened ---
 
     # 5a) DCS pax summary (with proper names)

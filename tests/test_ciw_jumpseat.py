@@ -50,6 +50,18 @@ class JumpseatTests(unittest.TestCase):
             self.assertEqual(jump['customLoad']['mass'], weight)
             self.assertEqual(jump['customLoad']['pob_count'], count)
             self.assertEqual(jump['items'], [])
+    @patch('app.sync.envision_apg_sync.apg_plan_get')
+    def test_draft_payload_includes_aircraft_id(self, get_plan):
+        get_plan.return_value = {'stage': 'draft', 'aircraft_id': '558171', 'massAndBalance': {'loading': []}}
+        result = update_apg_plan_from_dcs_row('token', 99, {'reg': 'ZK-CIW', 'Passengers': []}, preview_only=True)
+        self.assertEqual(result['payload']['aircraft_id'], '558171')
+
+    @patch('app.sync.envision_apg_sync.apg_plan_get')
+    def test_draft_missing_aircraft_is_rejected(self, get_plan):
+        get_plan.return_value = {'stage': 'draft', 'massAndBalance': {'loading': []}}
+        with self.assertRaisesRegex(ValueError, 'no aircraft ID'):
+            update_apg_plan_from_dcs_row('token', 99, {'Passengers': []}, preview_only=True)
+
     @patch('app.sync.envision_apg_sync.apg_plan_get', return_value={'massAndBalance': {'loading': []}})
     def test_missing_station_rejected(self, get_plan):
         with self.assertRaisesRegex(ValueError, 'Jumpseat station'):
