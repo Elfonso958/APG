@@ -1,4 +1,5 @@
-﻿import os
+from .jumpseat import passenger_identity, load_identity, matching_indexes
+import os
 import csv
 import io
 import json
@@ -21,6 +22,7 @@ from itsdangerous import URLSafeTimedSerializer
 from .sync.envision_apg_sync import (
     run_sync_once_return_summary,
     apg_login,
+    is_dcs_passenger_boarded_or_flown,
     apg_get_plan_list,
     _first_any,
     _apg_plan_eobt_key_from_row,
@@ -3552,6 +3554,7 @@ def _cargo_allocation_payload(row: FlightCargoAllocation | None) -> dict:
         "atr_rows": parsed(row.atr_rows_json) if row else [],
         "jumpseat_occupied": bool(row.jumpseat_occupied) if row else False,
         "jumpseat_name": row.jumpseat_name if row else None,
+        "jumpseat_passenger": load_identity(row),
         "jumpseat_weight_kg": float((db.session.get(AppConfig, 1) or AppConfig()).jumpseat_weight_kg or 86),
         "revision": int(row.revision or 0) if row else 0,
         "updated_at": row.updated_at.isoformat() + "Z" if row and row.updated_at else None,
@@ -3623,6 +3626,13 @@ def api_dcs_jumpseat(flight_id: str):
         return jsonify(ok=False, stale=True, error="Cargo was updated by another user. Refresh and try again."), 409
     if row is None:
         row = FlightCargoAllocation(envision_flight_id=flight_id, allocations_json="[]", atr_rows_json="[]", revision=0)
+    passenger = data.get("passenger")
+    if passenger is not None and (not isinstance(passenger, dict) or not name):
+        return jsonify(ok=False, error="Invalid passenger selection."), 400
+    identity = passenger_identity(passenger) if passenger is not None else None
+    if identity and not (identity["GivenName"] or identity["Surname"]):
+        return jsonify(ok=False, error="Selected passenger has no identifiable name."), 400
+    row.jumpseat_passenger_json = json.dumps(identity) if identity else None
     row.jumpseat_name = name
     row.jumpseat_occupied = bool(name)
     row.revision = int(row.revision or 0) + 1
@@ -3741,6 +3751,19 @@ def api_dcs_push_to_apg():
         jump_aliases = {"JUMP", "JUMPSEAT", "JS", "0J", "0JS"}
         if any(re.sub(r"[^A-Z0-9]", "", str(p.get("Seat") or p.get("SeatNumber") or p.get("SeatNo") or "").upper()) in jump_aliases for p in pax_list if isinstance(p, dict)):
             return jsonify(ok=False, error="Zenith already has a passenger in the jumpseat. Remove the manual assignment before submitting."), 409
+    jumpseat_identity = load_identity(cargo_row)
+    if cargo_row and cargo_row.jumpseat_occupied and not jumpseat_identity and cargo_row.jumpseat_name:
+        manual_name = " ".join(cargo_row.jumpseat_name.upper().split())
+        if any(" ".join(str(p.get(k) or "").strip() for k in ("NamePrefix", "GivenName", "Surname")).upper().split() == manual_name.split() for p in pax_list if isinstance(p, dict)):
+            return jsonify(ok=False, error="A passenger with this name is already in Zenith. Select them from the passenger list instead."), 409
+    apg_pax_list = pax_list
+    if cargo_row and cargo_row.jumpseat_occupied and jumpseat_identity:
+        matches = matching_indexes(pax_list, jumpseat_identity)
+        if len(matches) != 1:
+            return jsonify(ok=False, error="The selected jumpseat passenger could not be uniquely found in the passenger list. Re-select them before submitting."), 409
+        if not is_dcs_passenger_boarded_or_flown(pax_list[matches[0]]):
+            return jsonify(ok=False, error="The selected jumpseat passenger is not boarded or flown in Zenith."), 409
+        apg_pax_list = [p for i, p in enumerate(pax_list) if i != matches[0]]
     charter_passenger_weights = None
     if envision_flight_id is not None and CharterManifest.query.filter_by(envision_flight_id=str(envision_flight_id)).first():
         charter_passenger_weights = _charter_passenger_weights()
@@ -3768,7 +3791,7 @@ def api_dcs_push_to_apg():
             "AirlineDesignator": designator,
             "FlightNumber": flight_no,
         },
-        "Passengers": pax_list,
+        "Passengers": apg_pax_list,
     }
 
     logger.info(
@@ -5555,30 +5578,9 @@ def _build_manifest_html_and_ctx(
                 only_status=False,
             )
             flights = dcs_json.get("Flights") or []
-    if not flights:
-        # Graceful empty case – let caller decide what to show
-        return render_template(
-            "manifest.html",
-            flight={
-                "designator": designator,
-                "number": number,
-                "dep": dep,
-                "ades": ades,
-                "date": date_str,
-                "reg": reg,
-            },
-            passengers=[],
-            crew=[],
-            generated_at=datetime.now(NZ_TZ).strftime("%-d %b %Y, %-I:%M %p %Z"),
-        ), {
-            "designator": designator,
-            "number": number,
-            "dep": dep,
-            "ades": ades,
-            "date": date_str,
-            "reg": reg,
-        }
-    dcs_f = _pick_dcs_flight(flights, dep, ades) or flights[0]
+    # Keep building the manifest when Zenith has no flight record: a manually
+    # entered jumpseat passenger must still be listed.
+    dcs_f = (_pick_dcs_flight(flights, dep, ades) or flights[0]) if flights else {"Origin": dep, "Destination": ades, "Passengers": []}
 
     # 2) Build passenger list
     # If the UI already supplied a merged pax list (through-sectors included),
@@ -5733,6 +5735,27 @@ def _build_manifest_html_and_ctx(
                     cand_dep,
                 )
 
+    jump_row = FlightCargoAllocation.query.filter_by(envision_flight_id=str(envision_flight_id)).first() if envision_flight_id is not None else None
+    if jump_row and jump_row.jumpseat_occupied and jump_row.jumpseat_name:
+        identity = load_identity(jump_row)
+        if identity:
+            matches = matching_indexes(raw_passengers, identity)
+            if len(matches) != 1:
+                raise ValueError("The selected jumpseat passenger could not be uniquely found in the manifest.")
+            selected = _build_manifest_passenger(raw_passengers[matches[0]], dep, ades)
+            if not selected:
+                raise ValueError("The selected jumpseat passenger is not included in this manifest status filter.")
+            if selected:
+                selected_matches = [p for p in passengers if str(p.get("name") or "").strip().upper() == selected["name"].strip().upper() and str(p.get("pnr") or "").strip().upper() == str(selected.get("pnr") or "").strip().upper()]
+                if len(selected_matches) != 1:
+                    raise ValueError("The selected jumpseat passenger could not be uniquely matched in the manifest.")
+                selected_matches[0]["is_jump_seat"] = True
+        else:
+            if any(" ".join(str(p.get("name") or "").upper().split()) == " ".join(jump_row.jumpseat_name.upper().split()) for p in passengers):
+                raise ValueError("This passenger is already on the manifest. Select them from the passenger list instead.")
+            cfg = db.session.get(AppConfig, 1)
+            passengers.append({"seat": "JS", "name": jump_row.jumpseat_name, "pnr": "Manual", "origin": dep, "dest": ades, "pax_weight_kg": float(cfg.jumpseat_weight_kg if cfg and cfg.jumpseat_weight_kg else 86), "bags_kg": 0, "bags_pcs": 0, "is_adult": True, "is_child": False, "is_infant": False, "is_um": False, "is_jump_seat": True, "ssrs": "", "gender": ""})
+
     _assign_infant_seats_from_parent_ssr(passengers)
     passengers.sort(key=lambda p: _seat_sort_key(p["seat"]))
     status_counts: dict[str, int] = {}
@@ -5787,7 +5810,7 @@ def _build_manifest_html_and_ctx(
         flight=flight_ctx,
         passengers=passengers,
         crew=crew,
-        generated_at=datetime.now(NZ_TZ).strftime("%-d %b %Y, %-I:%M %p %Z"),
+        generated_at=datetime.now(NZ_TZ).strftime("%d %b %Y, %I:%M %p %Z"),
     )
     return html, flight_ctx
 

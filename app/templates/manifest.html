@@ -480,7 +480,7 @@
             {% endif %}
             {{ gen_display }}
           </td>
-          <td class="text-center">{{ p.seat }}</td>
+          <td class="text-center">{{ p.seat }}{% if p.is_jump_seat and p.seat|upper not in ["JS", "JUMP", "JUMPSEAT"] %} (JS){% endif %}</td>
           <td class="text-right numeric">
             {{ "%.0f"|format(p.pax_weight_kg) if p.pax_weight_kg is defined else "" }}
           </td>

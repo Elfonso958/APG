@@ -343,6 +343,7 @@
     });
     f.jumpseatOccupied = Boolean(data.jumpseat_occupied);
     f.jumpseatName = data.jumpseat_name || "";
+    f.jumpseatPassenger = data.jumpseat_passenger || null;
     f.jumpseatWeightKg = Number(data.jumpseat_weight_kg ?? 86);
     f.cargoAllocationRevision = Number(data.revision || 0);
     f.cargoAllocationStale = false;
@@ -2358,7 +2359,10 @@
     const dow = Number(summary?.weights?.dow?.current || 0);
     const bow = Number(summary?.weights?.bow?.current || 0);
     const fixedOperationalMass = Number(summary?.fixed_operational_mass || 0);
-    const dcsPaxMass = estimateDcsPassengerMass(f) + (f.jumpseatOccupied ? Number(f.jumpseatWeightKg ?? 86) : 0);
+    const selected = f.jumpseatPassenger && (f.pax_list || []).find((p) => ["BookingReferenceID", "NamePrefix", "GivenName", "Surname", "DateOfBirth"].every((k) => !f.jumpseatPassenger[k] || String(p[k] || "").trim().toUpperCase() === f.jumpseatPassenger[k]));
+    const selectedSeat = String(selected?.Seat || selected?.SeatNumber || selected?.SeatNo || "").trim().toUpperCase();
+    const selectedMass = selectedSeat ? Number(f.apg_passenger_seat_loads?.[selectedSeat] || 0) : 0;
+    const dcsPaxMass = estimateDcsPassengerMass(f) - selectedMass + (f.jumpseatOccupied ? Number(f.jumpseatWeightKg ?? 86) : 0);
     const allocatedBaggage = cargoTotals.baggageTotal;
     const freight = cargoTotals.freightTotal;
     const apgZfw = Number(summary?.weights?.zfw?.current || 0);
@@ -5455,6 +5459,7 @@
 
   const jumpseatDialog = document.getElementById("jumpseatPassengerDialog");
   const jumpseatNameInput = document.getElementById("jumpseatPassengerName");
+  const jumpseatPassengerSelect = document.getElementById("jumpseatPassengerSelect");
   const jumpseatStatus = document.getElementById("jumpseatPassengerStatus");
   let jumpseatFlight = null;
   function zenithJumpseatPassenger(f) {
@@ -5467,23 +5472,36 @@
       const saved = await fetchPersistedCargoAllocation(f);
       if (cargoDialog?.open && selectedFlight === f && f.cargoAllocationRevision !== undefined && Number(saved?.revision || 0) !== f.cargoAllocationRevision) { f.cargoAllocationStale = true; renderCargoEditor(f); throw new Error("Cargo was updated elsewhere. Refresh before editing the jumpseat."); }
       f.jumpseatName = saved?.jumpseat_name || "";
+      f.jumpseatPassenger = saved?.jumpseat_passenger || null;
       f.jumpseatOccupied = Boolean(saved?.jumpseat_occupied);
       f.cargoAllocationRevision = Number(saved?.revision || 0);
       jumpseatFlight = f;
+      jumpseatPassengerSelect.innerHTML = '<option value="manual">Enter a name manually</option>';
+      (f.pax_list || []).forEach((p, i) => { const option = document.createElement("option"); option.value = String(i); option.textContent = `${paxName(p)} ? ${p.BookingReferenceID || "No locator"} ? ${p.Seat || p.SeatNumber || "No seat"}`; jumpseatPassengerSelect.appendChild(option); });
+      const match = (f.pax_list || []).findIndex((p) => f.jumpseatPassenger && ["BookingReferenceID", "NamePrefix", "GivenName", "Surname", "DateOfBirth"].every((k) => !f.jumpseatPassenger[k] || String(p[k] || "").trim().toUpperCase() === f.jumpseatPassenger[k]));
+      jumpseatPassengerSelect.value = match >= 0 ? String(match) : "manual";
       jumpseatNameInput.value = f.jumpseatName;
+      jumpseatNameInput.readOnly = match >= 0;
       jumpseatStatus.textContent = f.jumpseatOccupied && !f.jumpseatName ? "An existing jumpseat passenger has no name. Enter a name or remove the assignment." : "";
       document.getElementById("jumpseatPassengerRemove").hidden = !f.jumpseatOccupied;
       jumpseatDialog.showModal();
       queueMicrotask(() => { jumpseatNameInput.focus(); jumpseatNameInput.select(); });
     } catch (err) { alert(err.message || String(err)); }
   }
+  jumpseatPassengerSelect?.addEventListener("change", () => {
+    const selected = jumpseatPassengerSelect.value === "manual" ? null : jumpseatFlight?.pax_list?.[Number(jumpseatPassengerSelect.value)];
+    jumpseatNameInput.readOnly = Boolean(selected);
+    jumpseatNameInput.value = selected ? paxName(selected) : "";
+    if (!selected) jumpseatNameInput.focus();
+  });
   async function saveJumpseatPassenger(name) {
     const f = jumpseatFlight;
     if (!f) return;
-    const response = await fetch(`${cargoAllocationUrl(f)}/jumpseat`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, expected_revision: f.cargoAllocationRevision }) });
+    const response = await fetch(`${cargoAllocationUrl(f)}/jumpseat`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, passenger: name && jumpseatPassengerSelect.value !== "manual" ? f.pax_list[Number(jumpseatPassengerSelect.value)] : null, expected_revision: f.cargoAllocationRevision }) });
     const data = await response.json();
     if (!response.ok || data.ok === false) throw new Error(data.error || "Unable to save jumpseat passenger.");
     f.jumpseatName = data.jumpseat_name || "";
+    f.jumpseatPassenger = data.jumpseat_passenger || null;
     f.jumpseatOccupied = Boolean(data.jumpseat_occupied);
     f.jumpseatWeightKg = Number(data.jumpseat_weight_kg ?? 86);
     f.cargoAllocationRevision = Number(data.revision || 0);
@@ -5495,6 +5513,12 @@
     event.preventDefault();
     const name = jumpseatNameInput.value.trim();
     if (!name) { jumpseatNameInput.reportValidity(); return; }
+    if (jumpseatPassengerSelect.value !== "manual") {
+      const chosen = jumpseatFlight.pax_list[Number(jumpseatPassengerSelect.value)];
+      const keys = ["BookingReferenceID", "NamePrefix", "GivenName", "Surname", "DateOfBirth"];
+      const matches = jumpseatFlight.pax_list.filter((p) => keys.every((k) => !String(chosen[k] || "").trim() || String(p[k] || "").trim().toUpperCase() === String(chosen[k]).trim().toUpperCase()));
+      if (matches.length !== 1) { jumpseatStatus.textContent = "This passenger cannot be uniquely identified. Update the Zenith passenger details first."; return; }
+    }
     try { await saveJumpseatPassenger(name); } catch (err) { jumpseatStatus.textContent = err.message || String(err); }
   });
   document.getElementById("jumpseatPassengerCancel")?.addEventListener("click", () => jumpseatDialog.close());
@@ -5515,14 +5539,15 @@
     }
     seatmapTitle.textContent = cfg.name;
     await populateFreightAllocation(f).catch(() => {});
-    try { const saved = await fetchPersistedCargoAllocation(f); if (saved) { f.jumpseatName = saved.jumpseat_name || ""; f.jumpseatOccupied = Boolean(saved.jumpseat_occupied); f.jumpseatWeightKg = Number(saved.jumpseat_weight_kg ?? 86); f.cargoAllocationRevision = Number(saved.revision || 0); } } catch (err) { alert(err.message || String(err)); return; }
+    try { const saved = await fetchPersistedCargoAllocation(f); if (saved) { f.jumpseatName = saved.jumpseat_name || ""; f.jumpseatPassenger = saved.jumpseat_passenger || null; f.jumpseatOccupied = Boolean(saved.jumpseat_occupied); f.jumpseatWeightKg = Number(saved.jumpseat_weight_kg ?? 86); f.cargoAllocationRevision = Number(saved.revision || 0); } } catch (err) { alert(err.message || String(err)); return; }
 
     const paxBySeat = {};
     (f.pax_list || []).forEach((p) => {
-      const seat = String(p.Seat || p.SeatNumber || p.SeatNo || "").toUpperCase().trim();
+      const assignedJumpseat = f.jumpseatPassenger && ["BookingReferenceID", "NamePrefix", "GivenName", "Surname", "DateOfBirth"].every((k) => !f.jumpseatPassenger[k] || String(p[k] || "").trim().toUpperCase() === f.jumpseatPassenger[k]);
+      const seat = assignedJumpseat ? "JUMP" : String(p.Seat || p.SeatNumber || p.SeatNo || "").toUpperCase().trim();
       if (seat) paxBySeat[seat] = p;
     });
-    if (f.jumpseatName && !zenithJumpseatPassenger(f)) paxBySeat.JUMP = { GivenName: f.jumpseatName, Status: "Manual jumpseat" };
+    if (f.jumpseatName && !f.jumpseatPassenger && !zenithJumpseatPassenger(f)) paxBySeat.JUMP = { GivenName: f.jumpseatName, Status: "Manual jumpseat" };
     const seatBagBySeat = new Map();
     (f.freightAllocation?.allocations || []).forEach((allocation) => {
       const seats = (allocation.seats || []).map((seat) => String(seat).trim().toUpperCase()).filter(Boolean);
@@ -5829,12 +5854,15 @@
   }
 
 
-  function openPassengerList() {
+  async function openPassengerList() {
     const f = selectedFlight;
     if (!f || !paxDialog || !paxTbody) return;
     const code = flightCode(f);
     paxTitle.textContent = `Passenger List - ${code} ${f.dep || ""}-${f.ades || ""}`;
+    let assignment = null;
+    try { assignment = await fetchPersistedCargoAllocation(f); } catch (err) { alert(err.message || String(err)); return; }
     const pax = Array.isArray(f.pax_list) ? [...f.pax_list] : [];
+    if (assignment?.jumpseat_occupied && !assignment.jumpseat_passenger && assignment.jumpseat_name) pax.push({ GivenName: assignment.jumpseat_name, Seat: "JS", BookingReferenceID: "Manual" });
     pax.sort((a, b) => seatSortValue(a.Seat || a.SeatNumber) - seatSortValue(b.Seat || b.SeatNumber));
     paxTbody.innerHTML = "";
     if (!pax.length) {
@@ -5848,8 +5876,8 @@
       const proute = `${porg || "-"}-${pdst || "-"}`;
       const tr = document.createElement("tr");
       tr.innerHTML = `
-        <td>${p.Seat || p.SeatNumber || ""}</td>
-        <td>${paxName(p)}</td>
+        <td>${escapeHtml(String(p.Seat || p.SeatNumber || ""))}${assignment?.jumpseat_passenger && ["BookingReferenceID", "NamePrefix", "GivenName", "Surname", "DateOfBirth"].every((k) => !assignment.jumpseat_passenger[k] || String(p[k] || "").trim().toUpperCase() === assignment.jumpseat_passenger[k]) ? " (JS)" : ""}</td>
+        <td>${escapeHtml(paxName(p))}</td>
         <td>${proute}</td>
         <td>${p.PassengerType || ""}</td>
         <td>${p.Status || ""}</td>
