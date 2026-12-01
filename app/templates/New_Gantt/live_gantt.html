@@ -348,7 +348,7 @@
     <form id="jumpseatPassengerForm" class="flight-edit-shell">
       <header><h3>Jumpseat Passenger</h3></header>
       <div class="status-body">
-        <label class="cargo-field"><span>Choose a passenger</span><select id="jumpseatPassengerSelect" class="form-control"><option value="manual">Enter a name manually</option></select></label>
+        <label class="cargo-field"><span>Choose a passenger <span tabindex="0" title="Only passengers without a seat allocated in DCS or Zenith can be assigned to the jumpseat." aria-label="Only passengers without a seat allocated in DCS or Zenith can be assigned to the jumpseat.">?</span></span><select id="jumpseatPassengerSelect" class="form-control"><option value="manual">Enter a name manually</option></select></label>
         <label class="cargo-field"><span>Passenger name</span><input id="jumpseatPassengerName" class="form-control" maxlength="200" required autocomplete="off"></label>
         <div id="jumpseatPassengerStatus" role="status"></div>
         <div class="dialog-actions"><button id="jumpseatPassengerRemove" class="btn btn-ghost" type="button">Remove</button><button id="jumpseatPassengerCancel" class="btn btn-ghost" type="button">Cancel</button><button class="btn btn-primary" type="submit">Save</button></div>
