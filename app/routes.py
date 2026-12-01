@@ -3551,6 +3551,7 @@ def _cargo_allocation_payload(row: FlightCargoAllocation | None) -> dict:
         "allocations": parsed(row.allocations_json) if row else [],
         "atr_rows": parsed(row.atr_rows_json) if row else [],
         "jumpseat_occupied": bool(row.jumpseat_occupied) if row else False,
+        "jumpseat_name": row.jumpseat_name if row else None,
         "jumpseat_weight_kg": float((db.session.get(AppConfig, 1) or AppConfig()).jumpseat_weight_kg or 86),
         "revision": int(row.revision or 0) if row else 0,
         "updated_at": row.updated_at.isoformat() + "Z" if row and row.updated_at else None,
@@ -3604,6 +3605,31 @@ def api_dcs_cargo_allocation(flight_id: str):
     db.session.add(row)
     db.session.commit()
     return jsonify({"ok": True, **_cargo_allocation_payload(row)})
+
+
+@api_bp.put("/dcs/cargo-allocation/<string:flight_id>/jumpseat")
+def api_dcs_jumpseat(flight_id: str):
+    data = request.get_json(silent=True) or {}
+    name = data.get("name")
+    if not isinstance(name, str) or len(name.strip()) > 200:
+        return jsonify(ok=False, error="Enter a passenger name of at most 200 characters."), 400
+    name = " ".join(name.split())
+    row = FlightCargoAllocation.query.filter_by(envision_flight_id=flight_id).first()
+    try:
+        expected = int(data.get("expected_revision"))
+    except (TypeError, ValueError):
+        return jsonify(ok=False, error="Refresh the flight before saving."), 400
+    if expected != (int(row.revision or 0) if row else 0):
+        return jsonify(ok=False, stale=True, error="Cargo was updated by another user. Refresh and try again."), 409
+    if row is None:
+        row = FlightCargoAllocation(envision_flight_id=flight_id, allocations_json="[]", atr_rows_json="[]", revision=0)
+    row.jumpseat_name = name
+    row.jumpseat_occupied = bool(name)
+    row.revision = int(row.revision or 0) + 1
+    row.updated_at = datetime.utcnow()
+    db.session.add(row)
+    db.session.commit()
+    return jsonify(ok=True, **_cargo_allocation_payload(row))
 
 
 @api_bp.route("/dcs/freight-settings", methods=["GET", "PUT"])
@@ -3711,6 +3737,10 @@ def api_dcs_push_to_apg():
             seat_freight_loads.extend({"seat": seat, "mass_kg": allocation["per_seat_kg"]} for seat in allocation["seats"])
 
     cargo_row = FlightCargoAllocation.query.filter_by(envision_flight_id=str(envision_flight_id)).first() if envision_flight_id is not None else None
+    if cargo_row and cargo_row.jumpseat_occupied:
+        jump_aliases = {"JUMP", "JUMPSEAT", "JS", "0J", "0JS"}
+        if any(re.sub(r"[^A-Z0-9]", "", str(p.get("Seat") or p.get("SeatNumber") or p.get("SeatNo") or "").upper()) in jump_aliases for p in pax_list if isinstance(p, dict)):
+            return jsonify(ok=False, error="Zenith already has a passenger in the jumpseat. Remove the manual assignment before submitting."), 409
     charter_passenger_weights = None
     if envision_flight_id is not None and CharterManifest.query.filter_by(envision_flight_id=str(envision_flight_id)).first():
         charter_passenger_weights = _charter_passenger_weights()
@@ -3770,7 +3800,7 @@ def api_dcs_push_to_apg():
             cargo_mass_kg=cargo_mass_kg,
             seat_freight_loads=seat_freight_loads,
             passenger_weights=charter_passenger_weights,
-            jumpseat_load=(float((db.session.get(AppConfig, 1) or AppConfig()).jumpseat_weight_kg or 86) if cargo_row.jumpseat_occupied else 0.0) if cargo_row is not None and reg.replace("-", "") == "ZKCIW" else None,
+            jumpseat_load=(float((db.session.get(AppConfig, 1) or AppConfig()).jumpseat_weight_kg or 86) if cargo_row.jumpseat_occupied else 0.0) if cargo_row is not None and (cargo_row.jumpseat_name is not None or cargo_row.jumpseat_occupied) else None,
             preview_only=preview_only,
         )
     except Exception as e:

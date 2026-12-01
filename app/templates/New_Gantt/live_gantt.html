@@ -344,6 +344,17 @@
     </form>
   </dialog>
 
+  <dialog id="jumpseatPassengerDialog" class="flight-edit-dialog">
+    <form id="jumpseatPassengerForm" class="flight-edit-shell">
+      <header><h3>Jumpseat Passenger</h3></header>
+      <div class="status-body">
+        <label class="cargo-field"><span>Passenger name</span><input id="jumpseatPassengerName" class="form-control" maxlength="200" required autocomplete="off"></label>
+        <div id="jumpseatPassengerStatus" role="status"></div>
+        <div class="dialog-actions"><button id="jumpseatPassengerRemove" class="btn btn-ghost" type="button">Remove</button><button id="jumpseatPassengerCancel" class="btn btn-ghost" type="button">Cancel</button><button class="btn btn-primary" type="submit">Save</button></div>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="manualApgLinkDialog" class="flight-edit-dialog manual-apg-link-dialog">
     <form method="dialog" class="flight-edit-shell">
       <header><h3 id="manualApgLinkTitle">Manually Link APG Flight</h3><button class="btn btn-ghost" value="cancel">Close</button></header>

@@ -431,6 +431,7 @@ class FlightCargoAllocation(db.Model):
     allocations_json = db.Column(db.Text, nullable=False, default="[]")
     atr_rows_json = db.Column(db.Text, nullable=False, default="[]")
     jumpseat_occupied = db.Column(db.Boolean, nullable=False, default=False)
+    jumpseat_name = db.Column(db.String(200), nullable=True)
     revision = db.Column(db.Integer, nullable=False, default=1)
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)

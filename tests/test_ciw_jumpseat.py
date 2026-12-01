@@ -25,6 +25,21 @@ class JumpseatTests(unittest.TestCase):
         self.assertEqual(result.status_code, 200)
         saved = self.client.get('/api/dcs/cargo-allocation/123').get_json()
         self.assertTrue(saved['jumpseat_occupied']); self.assertEqual(saved['jumpseat_weight_kg'], 92)
+    def test_named_jumpseat_is_persisted_and_removed_with_revision_checks(self):
+        url = '/api/dcs/cargo-allocation/123/jumpseat'
+        saved = self.client.put(url, json={'name': '  Jane  Smith ', 'expected_revision': 0})
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.get_json()['jumpseat_name'], 'Jane Smith')
+        self.assertTrue(saved.get_json()['jumpseat_occupied'])
+        stale = self.client.put(url, json={'name': '', 'expected_revision': 0})
+        self.assertEqual(stale.status_code, 409)
+        loaded = self.client.get('/api/dcs/cargo-allocation/123').get_json()
+        self.assertEqual(loaded['jumpseat_name'], 'Jane Smith')
+        removed = self.client.put(url, json={'name': '', 'expected_revision': 1})
+        self.assertEqual(removed.status_code, 200)
+        self.assertFalse(removed.get_json()['jumpseat_occupied'])
+        self.assertEqual(removed.get_json()['jumpseat_name'], '')
+
     @patch('app.sync.envision_apg_sync.apg_plan_get')
     def test_apg_payload_and_clearing(self, get_plan):
         get_plan.side_effect = lambda *args: {'massAndBalance': {'loading': [{'label': 'PIC', 'customLoad': {'mass': 86, 'pob_count': 1}}, {'label': 'Jumpseat', 'items': [{'count': 1}], 'customLoad': {'mass': 0, 'pob_count': 0}}]}}

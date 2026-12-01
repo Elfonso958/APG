@@ -342,6 +342,7 @@
       row.right_freight_kg = Number(saved.right_freight_kg || 0);
     });
     f.jumpseatOccupied = Boolean(data.jumpseat_occupied);
+    f.jumpseatName = data.jumpseat_name || "";
     f.jumpseatWeightKg = Number(data.jumpseat_weight_kg ?? 86);
     f.cargoAllocationRevision = Number(data.revision || 0);
     f.cargoAllocationStale = false;
@@ -2710,7 +2711,7 @@
     const allocations = f.freightAllocation?.allocations || [];
     const allocatedFreightSeats = new Set(allocations.flatMap((item) => item.seats || []));
     const occupiedSeats = new Set((f.pax_list || []).map((p) => String(p.Seat || p.SeatNumber || p.SeatNo || "").trim().toUpperCase()).filter(Boolean));
-    const cfg = seatmapConfigForFlight(f);
+    const cfg = seatmapConfigForFlight(f) || { rows: [], left: [], right: [], jumpSeat: true };
     const freightPairs = [];
     const freightRows = [];
     if (cfg) {
@@ -2825,12 +2826,11 @@
         <div class="freight-hold-side">${right}</div>
       </div>`;
     };
-    const jumpSeatHtml = cfg?.jumpSeat ? `<div class="freight-map-jump"><span class="seat seat-jump">JS</span><small>Jump Seat</small></div>` : "";
-    const forwardAircraftLoads = isAtrFreightMap ? `${isFullFreighter ? "" : jumpSeatHtml}${atrHoldRow("forward")}` : (isFullFreighter ? "" : jumpSeatHtml);
+    const jumpSeatHtml = `<div class="freight-map-jump"><button type="button" class="seat seat-jump ${f.jumpseatOccupied ? "seat-adult" : "seat-empty"}" data-edit-jumpseat aria-label="Edit jumpseat passenger">JS</button><small>${f.jumpseatName ? escapeHtml(f.jumpseatName) : (f.jumpseatOccupied ? "Occupied (name needed)" : "Jump Seat")}</small></div>`;
+    const forwardAircraftLoads = isAtrFreightMap ? `${jumpSeatHtml}${atrHoldRow("forward")}` : jumpSeatHtml;
     const aftAircraftLoads = isAtrFreightMap
       ? atrHoldRow("aft")
       : `${saabZonesHtml}${holdsAt("aft-left")}${holdsAt("aft-center")}${holdsAt("aft-right")}`;
-    const ciwJumpseat = normalizedReg === "ZKCIW" ? `<label class="cargo-field"><span><input type="checkbox" data-ciw-jumpseat ${f.jumpseatOccupied ? "checked" : ""}> Jumpseat passenger</span><small>Adds one passenger at the configured weight when submitted to APG.</small></label>` : "";
     const cargoSummaryHtml = isFullFreighter ? `
       <div class="cargo-summary-strip is-freighter">
         <div class="cargo-summary-item cargo-summary-item-emphasis">
@@ -2864,7 +2864,6 @@
           </div>
           ${renderCargoTrimBar(f)}
         </div>
-        ${ciwJumpseat}
         ${cargoSummaryHtml}
       </div>
     ` : '<div class="muted">A cargo seat map is not available for this aircraft type.</div>';
@@ -2876,10 +2875,7 @@
         </div>
       </div>
     `;
-    host.querySelector("[data-ciw-jumpseat]")?.addEventListener("change", async (event) => {
-      f.jumpseatOccupied = event.target.checked;
-      try { await persistCargoAllocation(f); renderCargoWeightsSummary(f); } catch (err) { f.jumpseatOccupied = !event.target.checked; event.target.checked = f.jumpseatOccupied; alert(err.message || String(err)); }
-    });
+    host.querySelector("[data-edit-jumpseat]")?.addEventListener("click", () => openJumpseatPassenger(f));
     host.querySelectorAll("[data-cargo-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
         f.apgCargoEditorTab = btn.getAttribute("data-cargo-tab") || "holds";
@@ -5457,10 +5453,59 @@
     return null;
   }
 
+  const jumpseatDialog = document.getElementById("jumpseatPassengerDialog");
+  const jumpseatNameInput = document.getElementById("jumpseatPassengerName");
+  const jumpseatStatus = document.getElementById("jumpseatPassengerStatus");
+  let jumpseatFlight = null;
+  function zenithJumpseatPassenger(f) {
+    return (f.pax_list || []).find((p) => ["JUMP", "JUMPSEAT", "JS", "0J", "0JS"].includes(String(p.Seat || p.SeatNumber || p.SeatNo || "").toUpperCase().replace(/[^A-Z0-9]/g, "")));
+  }
+  async function openJumpseatPassenger(f) {
+    if (!f?.envision_flight_id) { alert("A flight ID is required to save the jumpseat passenger."); return; }
+    if (zenithJumpseatPassenger(f)) { alert("Zenith already has a passenger assigned to the jumpseat."); return; }
+    try {
+      const saved = await fetchPersistedCargoAllocation(f);
+      if (cargoDialog?.open && selectedFlight === f && f.cargoAllocationRevision !== undefined && Number(saved?.revision || 0) !== f.cargoAllocationRevision) { f.cargoAllocationStale = true; renderCargoEditor(f); throw new Error("Cargo was updated elsewhere. Refresh before editing the jumpseat."); }
+      f.jumpseatName = saved?.jumpseat_name || "";
+      f.jumpseatOccupied = Boolean(saved?.jumpseat_occupied);
+      f.cargoAllocationRevision = Number(saved?.revision || 0);
+      jumpseatFlight = f;
+      jumpseatNameInput.value = f.jumpseatName;
+      jumpseatStatus.textContent = f.jumpseatOccupied && !f.jumpseatName ? "An existing jumpseat passenger has no name. Enter a name or remove the assignment." : "";
+      document.getElementById("jumpseatPassengerRemove").hidden = !f.jumpseatOccupied;
+      jumpseatDialog.showModal();
+      queueMicrotask(() => { jumpseatNameInput.focus(); jumpseatNameInput.select(); });
+    } catch (err) { alert(err.message || String(err)); }
+  }
+  async function saveJumpseatPassenger(name) {
+    const f = jumpseatFlight;
+    if (!f) return;
+    const response = await fetch(`${cargoAllocationUrl(f)}/jumpseat`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, expected_revision: f.cargoAllocationRevision }) });
+    const data = await response.json();
+    if (!response.ok || data.ok === false) throw new Error(data.error || "Unable to save jumpseat passenger.");
+    f.jumpseatName = data.jumpseat_name || "";
+    f.jumpseatOccupied = Boolean(data.jumpseat_occupied);
+    f.jumpseatWeightKg = Number(data.jumpseat_weight_kg ?? 86);
+    f.cargoAllocationRevision = Number(data.revision || 0);
+    jumpseatDialog.close();
+    if (cargoDialog?.open && selectedFlight === f) { renderCargoEditor(f); renderCargoWeightsSummary(f); }
+    if (seatmapDialog?.open) await openSeatmap(f);
+  }
+  document.getElementById("jumpseatPassengerForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const name = jumpseatNameInput.value.trim();
+    if (!name) { jumpseatNameInput.reportValidity(); return; }
+    try { await saveJumpseatPassenger(name); } catch (err) { jumpseatStatus.textContent = err.message || String(err); }
+  });
+  document.getElementById("jumpseatPassengerCancel")?.addEventListener("click", () => jumpseatDialog.close());
+  document.getElementById("jumpseatPassengerRemove")?.addEventListener("click", async () => {
+    try { await saveJumpseatPassenger(""); } catch (err) { jumpseatStatus.textContent = err.message || String(err); }
+  });
+
   async function openSeatmap(flight = selectedFlight) {
     const f = flight;
     if (!f || !seatmapDialog) return;
-    const cfg = seatmapConfigForFlight(f);
+    const cfg = seatmapConfigForFlight(f) || { name: `Seatmap ${f.reg || ""}`, rows: [], left: [], right: [], jumpSeat: true };
     seatmapGrid.innerHTML = "";
     if (!cfg) {
       seatmapTitle.textContent = `Seatmap ${f.reg || ""}`;
@@ -5470,12 +5515,14 @@
     }
     seatmapTitle.textContent = cfg.name;
     await populateFreightAllocation(f).catch(() => {});
+    try { const saved = await fetchPersistedCargoAllocation(f); if (saved) { f.jumpseatName = saved.jumpseat_name || ""; f.jumpseatOccupied = Boolean(saved.jumpseat_occupied); f.jumpseatWeightKg = Number(saved.jumpseat_weight_kg ?? 86); f.cargoAllocationRevision = Number(saved.revision || 0); } } catch (err) { alert(err.message || String(err)); return; }
 
     const paxBySeat = {};
     (f.pax_list || []).forEach((p) => {
       const seat = String(p.Seat || p.SeatNumber || p.SeatNo || "").toUpperCase().trim();
       if (seat) paxBySeat[seat] = p;
     });
+    if (f.jumpseatName && !zenithJumpseatPassenger(f)) paxBySeat.JUMP = { GivenName: f.jumpseatName, Status: "Manual jumpseat" };
     const seatBagBySeat = new Map();
     (f.freightAllocation?.allocations || []).forEach((allocation) => {
       const seats = (allocation.seats || []).map((seat) => String(seat).trim().toUpperCase()).filter(Boolean);
@@ -5597,6 +5644,7 @@
       }
 
       el.addEventListener("click", () => {
+        if (opts.code === "JUMP") { openJumpseatPassenger(f); return; }
         seatmapGrid.querySelectorAll(".seat.selected").forEach((n) => n.classList.remove("selected"));
         el.classList.add("selected");
         if (!pax) {
@@ -5609,7 +5657,7 @@
         const ssr = ssrText(pax) || "—";
         seatmapInfo.innerHTML = `
           <div><strong>${code}</strong></div>
-          <div>${name || "-"}</div>
+          <div>${escapeHtml(name || "-")}</div>
           <div>PNR: ${pnr}</div>
           <div>Status: ${status}</div>
           <div>SSR: ${ssr}</div>
@@ -5754,7 +5802,7 @@
     });
 
     renderSeatmapWarnings();
-    seatmapDialog.showModal();
+    if (!seatmapDialog.open) seatmapDialog.showModal();
   }
 
   function ssrText(p) {
