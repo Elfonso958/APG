@@ -3,6 +3,8 @@ from datetime import date, datetime, time, timezone, timedelta
 from flask import session
 from .models import SyncRun, SyncFlightLog, AppConfig, CharterManifest, CharterBrief, CharterRequest, CharterHandlingRequest, CharterHandlingEvent, CharterChecklistItem, CharterChecklistEvidence, AppUser, EmailSettings, PowerBiApiKey, ManualDcsFlightLink, AirportHandlingProvider, OrganisationChart, OrganisationChartNode, OrganisationChartGroup
 from .airport_handling import AIRPORT_HANDLERS, DEFAULT_CATERING_SERVICES, handlers_for_airports
+from .charter_amendments import EDITABLE_SECTOR_FIELDS, change_history, pending_change, approved_amendment, snapshot as charter_snapshot, changes_from, decorate_sector_changes
+from .charter_email import charter_email_context, charter_email_text
 from . import db
 from .kmh_auth import create_kmh_session, clear_kmh_session, get_kmh_session
 from .zenith_client import fetch_dcs_for_flight
@@ -150,7 +152,7 @@ def sync_envision_user_directory() -> dict:
         if not user:
             user = AppUser.query.filter(db.func.lower(AppUser.envision_username) == username).first()
         if not user and email:
-            user = AppUser.query.filter_by(email=email).first()
+            user = AppUser.query.filter_by(email=email, auth_provider="envision").first()
         if user:
             user.envision_username = username
             user.envision_employee_id = employee_id
@@ -466,7 +468,7 @@ def apg_login():
                 else:
                     authenticated = check_password_hash(user.password_hash, password)
             if not authenticated:
-                error = "Incorrect Envision username or password, or you have not been granted APG access."
+                error = "Incorrect username, email or password, or you have not been granted APG access."
             else:
                 session.clear()
                 session["apg_user_id"] = user.id
@@ -538,6 +540,7 @@ def admin_users():
                     email=email,
                     display_name=str(request.form.get("display_name") or "").strip() or None,
                     password_hash=generate_password_hash(password),
+                    auth_provider="local",
                     is_admin=bool(request.form.get("is_admin")),
                     permissions_json=json.dumps(list(APP_PERMISSIONS) if request.form.get("is_admin") else [key for key in APP_PERMISSIONS if request.form.get(f"permission_{key}")]),
                     is_active=True,
@@ -2335,6 +2338,34 @@ def _request_sectors(request_row):
         return []
 
 
+def _charter_request_is_past(request_row) -> bool:
+    """Archive only complete, dated requests whose sectors are all before NZ today."""
+    sectors = _request_sectors(request_row)
+    if not sectors:
+        return False
+    today = _nz_today()
+    try:
+        return all(isinstance(sector, dict) and date.fromisoformat(str(sector.get("date") or "")) < today for sector in sectors)
+    except (TypeError, ValueError):
+        return False
+
+
+def _charter_request_can_delete(row) -> bool:
+    if row.status != "Pending approval" or row.archived_at is not None or row.decided_at is not None:
+        return False
+    try:
+        history = change_history(row)
+        if any(change.get("state") == "approved" or change.get("baseline", {}).get("status") in {"Approved", "Pushed to Envision"} for change in history):
+            return False
+    except (TypeError, ValueError, AttributeError):
+        return False
+    if any(isinstance(sector, dict) and sector.get("envision_flight_id") for sector in _request_sectors(row)):
+        return False
+    if CharterHandlingRequest.query.filter_by(charter_request_id=row.id).first() or CharterChecklistItem.query.filter_by(charter_request_id=row.id).first():
+        return False
+    return not any(str(row.id) in _charter_brief_request_ids(brief) for brief in CharterBrief.query.all())
+
+
 def _request_handling_ports(request_row) -> list[str]:
     """Unique stations needing handling coordination, in route order."""
     ports = []
@@ -2519,7 +2550,7 @@ def _friendly_charter_envision_error(exc, sector=None, tail=""):
 def ops_charter_requests_sync_envision():
     user = _current_apg_user()
     if not (user and (user.is_admin or "operations" in _user_permissions(user))) or not _csrf_is_valid(): abort(403)
-    approved = CharterRequest.query.filter_by(status="Approved").all()
+    approved = CharterRequest.query.filter_by(status="Approved", archived_at=None).all()
     sectors_by_request = [(row, _request_sectors(row)) for row in approved]
     dates = [str(s.get("date") or "") for _, sectors in sectors_by_request for s in sectors if s.get("date")]
     if not dates: flash("There are no approved dated sectors to sync.", "danger"); return redirect(url_for("ui.ops_charter_requests"))
@@ -2566,12 +2597,12 @@ def ops_charter_request_create_brief(request_id):
     user = _current_apg_user()
     if not (user and (user.is_admin or "operations" in _user_permissions(user))) or not _csrf_is_valid(): abort(403)
     row = db.session.get(CharterRequest, request_id)
-    if not row or row.status not in {"Approved", "Pushed to Envision"}: abort(404)
+    if not row or row.archived_at is not None or row.status not in {"Approved", "Pushed to Envision"}: abort(404)
     requested_related_id = request.form.get("include_request_id", type=int)
     source_rows = [row]
     if requested_related_id and requested_related_id != row.id:
         related = db.session.get(CharterRequest, requested_related_id)
-        if not related or related.status not in {"Approved", "Pushed to Envision"}:
+        if not related or related.archived_at is not None or related.status not in {"Approved", "Pushed to Envision"}:
             flash("The connected charter is no longer available for a combined brief.", "danger")
             return redirect(url_for("ui.ops_charter_requests", tab="approved"))
         source_rows.append(related)
@@ -2664,7 +2695,7 @@ def ops_charter_request_cancellation_request(request_id):
     user = _current_apg_user()
     if not _charter_request_access(user) or not _csrf_is_valid(): abort(403)
     row = db.session.get(CharterRequest, request_id)
-    if not row or row.status not in {"Approved", "Pushed to Envision"}: abort(404)
+    if not row or row.archived_at is not None or row.status not in {"Approved", "Pushed to Envision"}: abort(404)
     reason = str(request.form.get("cancellation_reason") or "").strip()
     if not reason:
         flash("Enter a reason for the cancellation request.", "danger")
@@ -2716,6 +2747,54 @@ def ops_charter_request_cancellation_approve(request_id):
     return redirect(url_for("ui.ops_charter_requests"))
 
 
+@ui_bp.post("/ops/charter-requests/<int:request_id>/delete")
+@_login_required
+def ops_charter_request_delete(request_id):
+    user = _current_apg_user()
+    if not _charter_request_access(user) or not _csrf_is_valid(): abort(403)
+    row = db.session.get(CharterRequest, request_id)
+    if not row: abort(404)
+    if not _charter_request_can_delete(row): abort(409)
+    reference = str(row.reference)
+    # Recheck state in the DELETE so a concurrent approval cannot be removed.
+    deleted = CharterRequest.query.filter_by(id=row.id, status="Pending approval", archived_at=None,
+        decided_at=None, sectors_json=row.sectors_json, change_history_json=row.change_history_json).delete(synchronize_session="fetch")
+    if not deleted:
+        db.session.rollback()
+        abort(409)
+    db.session.commit()
+    flash(f"Pending charter {reference} deleted.", "success")
+    return redirect(url_for("ui.ops_charter_requests"))
+
+
+@ui_bp.post("/ops/charter-requests/<int:request_id>/archive")
+@_login_required
+def ops_charter_request_archive(request_id):
+    user = _current_apg_user()
+    if not (user and (user.is_admin or "operations" in _user_permissions(user))) or not _csrf_is_valid():
+        abort(403)
+    row = db.session.get(CharterRequest, request_id)
+    if not row:
+        abort(404)
+    action = request.form.get("action", "archive")
+    if action == "restore":
+        row.archived_at = None
+        row.archived_by = None
+        flash("Charter restored to approved charters.", "success")
+    elif action == "archive":
+        if row.status not in {"Approved", "Pushed to Envision"} or not _charter_request_is_past(row):
+            flash("Only approved charters with all flight dates before today can be archived.", "danger")
+            return redirect(url_for("ui.ops_charter_requests", tab="approved"))
+        if row.archived_at is None:
+            row.archived_at = datetime.utcnow()
+            row.archived_by = user.display_name or user.email
+        flash("Charter archived. You can find it under Archived charters.", "success")
+    else:
+        abort(400)
+    db.session.commit()
+    return redirect(url_for("ui.ops_charter_requests", tab="archived" if action == "restore" else "approved"))
+
+
 @ui_bp.route("/ops/charter-requests", methods=["GET", "POST"])
 @_login_required
 def ops_charter_requests():
@@ -2749,26 +2828,25 @@ def ops_charter_requests():
             return redirect(url_for("ui.ops_charter_requests"))
         row = CharterRequest(reference=ref, title=str(request.form.get("title") or ref).strip(), sectors_json=json.dumps(sectors), created_by=user.display_name or user.email)
         db.session.add(row); db.session.commit()
-        recipients = [item.strip() for item in str((db.session.get(EmailSettings, 1) or EmailSettings()).charter_request_recipients or "").split(",") if "@" in item]
-        if recipients:
-            try:
-                from .routes import _send_email_via_graph, _charter_email_sender
-                _send_email_via_graph(_charter_email_sender(), recipients, f"Charter approval required — {ref}", f"{row.title} has been submitted by {row.created_by}. Review it at {url_for('ui.ops_charter_request_detail', request_id=row.id, _external=True)}.")
-            except Exception:
-                current_app.logger.exception("Charter approval notification could not be sent")
-        flash("Charter request submitted for Operations approval.", "success")
+        try:
+            notified = _email_new_charter_request(row)
+        except Exception:
+            current_app.logger.exception("Charter approval notification could not be sent")
+            notified = False
+        flash("Charter request submitted for Operations approval and the itinerary emailed to Operations." if notified else "Charter request submitted for Operations approval, but the email could not be sent. Check Operations recipients and email settings.", "success" if notified else "warning")
         return redirect(url_for("ui.ops_charter_request_detail", request_id=row.id))
-    tab = request.args.get("tab") if request.args.get("tab") in {"approved", "cancelled"} else "pending"
+    tab = request.args.get("tab") if request.args.get("tab") in {"approved", "cancelled", "archived"} else "pending"
     rows = CharterRequest.query.order_by(CharterRequest.created_at.desc()).all()
-    pending_count = sum(row.status in {"Pending approval", "Cancellation requested"} for row in rows)
+    pending_count = sum(row.archived_at is None and row.status in {"Pending approval", "Cancellation requested"} for row in rows)
+    rows = [row for row in rows if (row.archived_at is not None) == (tab == "archived")]
     if tab == "pending" and not pending_count:
         tab = "approved"
     if tab == "approved": rows = [row for row in rows if row.status in {"Approved", "Pushed to Envision"}]
     elif tab == "cancelled": rows = [row for row in rows if row.status == "Cancelled"]
-    else: rows = [row for row in rows if row.status in {"Pending approval", "Cancellation requested"}]
+    elif tab != "archived": rows = [row for row in rows if row.status in {"Pending approval", "Cancellation requested"}]
     request_rows = []
     for item in rows:
-        sectors = _allocate_charter_numbers(_request_sectors(item))
+        sectors = decorate_sector_changes(_allocate_charter_numbers(_request_sectors(item)), pending_change(item))
         for sector_index, sector in enumerate(sectors):
             sector["_request_id"] = item.id
             sector["_sector_key"] = f"{item.id}:{sector_index}"
@@ -2777,7 +2855,7 @@ def ops_charter_requests():
             days.setdefault(str(sector.get("date") or "Date TBC"), []).append(sector)
         dated = sorted((day for day in days if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day)))
         start = date.fromisoformat(dated[0]) if dated else None
-        request_rows.append({"request": item, "days": days, "start_date": start, "days_to_charter": (start - _nz_today()).days if start else None})
+        request_rows.append({"request": item, "days": days, "start_date": start, "days_to_charter": (start - _nz_today()).days if start else None, "can_archive": item.archived_at is None and item.status in {"Approved", "Pushed to Envision"} and _charter_request_is_past(item)})
     handling_records = {}
     if request_rows:
         for record in CharterHandlingRequest.query.filter(
@@ -2829,6 +2907,9 @@ def ops_charter_requests():
     for group in request_rows:
         reference = str(group["request"].reference)
         request_row = group["request"]
+        group["pending_change"] = pending_change(request_row)
+        group["approved_amendment"] = approved_amendment(request_row)
+        group["can_delete"] = _charter_request_can_delete(request_row)
         group["brief"] = next((brief for brief in CharterBrief.query.order_by(CharterBrief.updated_at.desc()).all() if str(request_row.id) in _charter_brief_request_ids(brief)), None)
         brief_details = _charter_brief_details(group["brief"]) if group["brief"] else {}
         group["brief_sector_keys"] = set(brief_details.get("source_sector_keys", []))
@@ -2854,7 +2935,7 @@ def ops_charter_requests():
                     for sector in candidate_sectors:
                         options.append({"request_id": candidate["request"].id, "reference": str(candidate["request"].reference), "sector": sector, "checked": bool(str(sector.get("tail") or "").upper() in connected_tails)})
             group["combined_brief_options"].append({"request_id": related_id, "options": options})
-        if request_row.status == "Pending approval" or (request_row.status in {"Approved", "Pushed to Envision"} and (user.is_admin or "operations" in _user_permissions(user))):
+        if request_row.archived_at is None and (request_row.status == "Pending approval" or (request_row.status in {"Approved", "Pushed to Envision"} and (user.is_admin or "operations" in _user_permissions(user)))):
             group["request"].reference = Markup(f'<a id="charter-request-{request_row.id}" href="{escape(url_for("ui.ops_charter_request_edit", request_id=request_row.id))}">{escape(reference)}</a>')
         else:
             group["request"].reference = Markup(f'<span id="charter-request-{request_row.id}">{escape(reference)}</span>')
@@ -2895,8 +2976,10 @@ def ops_charter_request_planning(request_id):
     user = _current_apg_user()
     if not _charter_request_access(user): abort(403)
     row = db.session.get(CharterRequest, request_id)
-    if not row or row.status not in {"Pending approval", "Approved", "Pushed to Envision"}: abort(404)
+    if not row or row.archived_at is not None or row.status not in {"Pending approval", "Approved", "Pushed to Envision"}: abort(404)
     if not (user.is_admin or "operations" in _user_permissions(user)): abort(403)
+    if approved_amendment(row):
+        return redirect(url_for("ui.ops_charter_request_detail", request_id=row.id))
     config = db.session.get(AppConfig, 1) or AppConfig(id=1)
     tail_debug_enabled = bool(config.charter_tail_debug_enabled)
     tail_change_debug = session.get("charter_tail_change_debug")
@@ -3069,6 +3152,75 @@ def ops_charter_requests_import():
     return redirect(url_for("ui.ops_charter_requests"))
 
 
+def _charter_approval_recipients():
+    settings = db.session.get(EmailSettings, 1)
+    configured = ((settings.charter_request_recipients or settings.flight_operations_email) if settings else None) or os.getenv("FLIGHT_OPERATIONS_EMAIL", "")
+    return [email.strip() for email in re.split(r"[,;\n]", configured) if "@" in email]
+
+
+def _email_new_charter_request(row):
+    recipients = _charter_approval_recipients()
+    if not recipients:
+        return False
+    review_url = url_for("ui.ops_charter_request_detail", request_id=row.id, _external=True)
+    context = charter_email_context(row, _request_sectors(row))
+    body = charter_email_text(row, context, review_url)
+    html_body = render_template("charter_request_email.html", charter_request=row, review_url=review_url, change=None, **context)
+    from .routes import _send_email_via_graph, _charter_email_sender
+    return bool(_send_email_via_graph(_charter_email_sender(), recipients, f"Charter approval required — {row.reference} — {row.title}", body, html_body=html_body))
+
+
+def _email_charter_amendment(row, change):
+    recipients = _charter_approval_recipients()
+    if not recipients:
+        return False
+    review_url = url_for("ui.ops_charter_request_detail", request_id=row.id, _external=True)
+    lines = [f"{change['submitted_by']} submitted changes to {row.reference} — {row.title}.",
+             "Operations approval is required. All dates and times are New Zealand local time.", ""]
+    lines.extend(f"{item['sector']} | {item['field']}: {item['before'] or '(empty)'} -> {item['after'] or '(empty)'}" for item in change["changes"])
+    lines.extend(["", f"Review and approve or reject: {review_url}",
+                  "Approval updates the APG charter request. Apply linked flight schedule changes in Envision separately after approval."])
+    from .routes import _send_email_via_graph, _charter_email_sender
+    context = charter_email_context(row, _request_sectors(row), change)
+    lines.extend(["", "FULL PROPOSED ITINERARY", charter_email_text(row, context, review_url)])
+    html_body = render_template("charter_amendment_email.html", charter_request=row, change=change, review_url=review_url, **context)
+    return bool(_send_email_via_graph(_charter_email_sender(), recipients, f"Charter changes — approval required — {row.reference}", "\n".join(lines), html_body=html_body))
+
+
+@ui_bp.post("/ops/charter-requests/<int:request_id>/decide-amendment")
+@_login_required
+def ops_charter_request_decide_amendment(request_id):
+    user = _current_apg_user()
+    if not user or not (user.is_admin or "operations" in _user_permissions(user)) or not _csrf_is_valid(): abort(403)
+    row = db.session.get(CharterRequest, request_id)
+    if not row or row.archived_at is not None: abort(404)
+    if row.status != "Pending approval" or not approved_amendment(row): abort(409)
+    history = change_history(row)
+    change = history[-1]
+    if request.form.get("change_token") != change["token"]:
+        flash("This proposal has changed. Review the latest changes before deciding.", "danger")
+        return redirect(url_for("ui.ops_charter_request_detail", request_id=row.id))
+    action = request.form.get("action")
+    if action not in {"approve", "reject"}: abort(400)
+    baseline = change["baseline"]
+    row.status = baseline["status"]
+    change.update(state="approved" if action == "approve" else "rejected", decision_by=user.display_name or user.email,
+                  decision_at=datetime.utcnow().isoformat(), decision_note=str(request.form.get("decision_note") or "").strip())
+    if action == "reject":
+        row.reference, row.title = baseline["reference"], baseline["title"]
+        row.sectors_json = json.dumps(baseline["sectors"])
+        row.created_by, row.decision_by, row.decision_note = baseline["created_by"], baseline["decision_by"], baseline["decision_note"]
+        row.decided_at = datetime.fromisoformat(baseline["decided_at"]) if baseline["decided_at"] else None
+    else:
+        row.decision_by, row.decision_note = change["decision_by"], change["decision_note"] or None
+        row.decided_at = datetime.utcnow()
+    row.change_history_json = json.dumps(history)
+    db.session.commit()
+    clear_gantt_flight_cache()
+    flash("Changes approved. Apply any linked schedule changes in Envision separately." if action == "approve" else "Changes rejected. The previous approved charter details have been restored.", "success")
+    return redirect(url_for("ui.ops_charter_requests", tab="approved"))
+
+
 @ui_bp.route("/ops/charter-requests/<int:request_id>/edit", methods=["GET", "POST"])
 @_login_required
 def ops_charter_request_edit(request_id):
@@ -3076,23 +3228,55 @@ def ops_charter_request_edit(request_id):
     if not _charter_request_access(user): abort(403)
     row = db.session.get(CharterRequest, request_id)
     can_operate = bool(user.is_admin or "operations" in _user_permissions(user))
-    if not row or row.status not in {"Pending approval", "Approved", "Pushed to Envision"}: abort(404)
+    if not row or row.archived_at is not None or row.status not in {"Pending approval", "Approved", "Pushed to Envision"}: abort(404)
     if row.status != "Pending approval" and not can_operate: abort(403)
     if request.method == "POST":
         if not _csrf_is_valid(): abort(403)
+        existing_sectors = _request_sectors(row)
         try:
             sectors = json.loads(request.form.get("sectors_json") or "[]")
-            if not isinstance(sectors, list) or not sectors: raise ValueError
-        except ValueError:
+            if not isinstance(sectors, list) or not sectors or len(sectors) != len(existing_sectors): raise ValueError
+            if not all(isinstance(sector, dict) for sector in sectors): raise ValueError
+            sectors = [{**existing_sectors[index], **{key: str(sector.get(key) or "").strip() for key in EDITABLE_SECTOR_FIELDS}} for index, sector in enumerate(sectors)]
+            for sector in sectors:
+                sector["dep"], sector["arr"] = sector["dep"].upper(), sector["arr"].upper()
+                sector["aircraft_type"] = "ATR72" if sector["aircraft_type"] == "AT72" else sector["aircraft_type"]
+                if not sector["dep"] or not sector["arr"] or sector["aircraft_type"] not in {"SF34", "ATR72"}: raise ValueError
+                for key in ("std", "sta"):
+                    sector[key] = _parse_charter_local(sector[key], sector["date"]).strftime("%H%M")
+        except (TypeError, ValueError, RuntimeError):
             flash("Add at least one complete sector before resubmitting.", "danger")
             return redirect(url_for("ui.ops_charter_request_edit", request_id=row.id))
-        existing_sectors = _request_sectors(row)
-        sectors = [{**(existing_sectors[index] if index < len(existing_sectors) else {}), **sector} for index, sector in enumerate(sectors)]
-        row.reference = str(request.form.get("reference") or row.reference).strip().upper(); row.title = str(request.form.get("title") or row.title).strip(); row.sectors_json = json.dumps(sectors); row.created_by = user.display_name or user.email
-        if row.status == "Pending approval":
-            row.decision_by = row.decision_note = None; row.decided_at = None
-        db.session.add(row); db.session.commit(); clear_gantt_flight_cache()
-        flash("Approved charter details updated." if row.status in {"Approved", "Pushed to Envision"} else "Charter request updated and resubmitted for approval.", "success")
+        reference = str(request.form.get("reference") or row.reference).strip().upper()
+        title = str(request.form.get("title") or row.title).strip()
+        if not changes_from(charter_snapshot(row, existing_sectors), reference, title, sectors):
+            flash("No changes to submit.", "info")
+            return redirect(url_for("ui.ops_charter_request_edit", request_id=row.id))
+        duplicate = CharterRequest.query.filter(CharterRequest.id != row.id, CharterRequest.reference == reference,
+            CharterRequest.status.in_(["Pending approval", "Approved", "Pushed to Envision", "Cancellation requested"])).first()
+        if duplicate:
+            flash("That booking reference already has an active request.", "danger")
+            return redirect(url_for("ui.ops_charter_request_edit", request_id=row.id))
+        history = change_history(row)
+        previous = pending_change(row)
+        baseline = previous["baseline"] if previous else charter_snapshot(row, existing_sectors)
+        if previous: history[-1]["state"] = "superseded"
+        change = {"state": "pending", "token": secrets.token_hex(16), "baseline": baseline,
+                  "proposed": {"reference": reference, "title": title, "sectors": sectors},
+                  "changes": changes_from(baseline, reference, title, sectors),
+                  "submitted_by": user.display_name or user.email, "submitted_at": datetime.utcnow().isoformat()}
+        history.append(change)
+        row.reference, row.title, row.sectors_json = reference, title, json.dumps(sectors)
+        row.status = "Pending approval"
+        row.decision_by = row.decision_note = row.decided_at = None
+        row.change_history_json = json.dumps(history)
+        db.session.commit()
+        try:
+            notified = _email_charter_amendment(row, change)
+        except Exception:
+            current_app.logger.exception("Charter amendment notification failed")
+            notified = False
+        flash("Changes submitted for Operations approval and an email sent with the changes." if notified else "Changes are pending Operations approval, but the email could not be sent. Check Operations recipients and email settings.", "success" if notified else "warning")
         return redirect(url_for("ui.ops_charter_requests"))
     return render_template("charter_request_edit_v2.html", charter_request=row, sectors=_request_sectors(row))
 
@@ -3320,8 +3504,12 @@ def ops_charter_request_detail(request_id):
     if not row: abort(404)
     can_operate = bool(user.is_admin or "operations" in _user_permissions(user))
     if request.method == "POST":
+        if row.archived_at is not None: abort(409)
         if not _csrf_is_valid() or not can_operate: abort(403)
         action = request.form.get("action")
+        if approved_amendment(row):
+            flash("Review and decide this amendment using the change approval form.", "warning")
+            return redirect(url_for("ui.ops_charter_request_detail", request_id=row.id))
         if action in {"approve", "reject"}:
             row.status = "Approved" if action == "approve" else "Rejected"
             if action == "approve":
@@ -3395,6 +3583,11 @@ def ops_charter_request_detail(request_id):
                     flash(_friendly_charter_envision_error(exc, current_sector, current_tail), "danger")
                     return redirect(url_for("ui.ops_charter_request_planning", request_id=row.id))
             row.decision_by = user.display_name or user.email; row.decision_note = str(request.form.get("decision_note") or "").strip() or None; row.decided_at = datetime.utcnow()
+            if pending_change(row):
+                history = change_history(row)
+                history[-1].update(state="approved" if action == "approve" else "rejected", decision_by=row.decision_by,
+                                   decision_at=row.decided_at.isoformat(), decision_note=row.decision_note)
+                row.change_history_json = json.dumps(history)
             db.session.add(row); db.session.commit(); flash(f"Request {row.status.lower()}.", "success")
         elif action == "change_tail" and row.status == "Pushed to Envision":
             debug_enabled = bool((db.session.get(AppConfig, 1) or AppConfig()).charter_tail_debug_enabled)
@@ -3470,7 +3663,7 @@ def ops_charter_request_detail(request_id):
             registrations = sorted(envision_get_line_registrations(token), key=lambda item: str(item.get("registration") or ""))
         except Exception:
             flash("Aircraft could not be loaded from Envision. You can retry the page before pushing.", "danger")
-    return render_template("charter_request_detail_v2.html", charter_request=row, sectors=_allocate_charter_numbers(_request_sectors(row)), can_operate=can_operate, registrations=registrations)
+    return render_template("charter_request_detail_v2.html", charter_request=row, sectors=decorate_sector_changes(_allocate_charter_numbers(_request_sectors(row)), pending_change(row)), can_operate=can_operate, registrations=registrations, pending_change=pending_change(row), is_approved_amendment=approved_amendment(row), change_history=change_history(row), can_delete=_charter_request_can_delete(row))
 
 
 @ui_bp.get("/ops/charter-briefs")

@@ -1,0 +1,14 @@
+{% if current_change %}
+<div class="charter-change-review" style="margin:12px 0">
+  <span style="display:inline-block;padding:5px 9px;border-radius:6px;background:#e8f4f4;color:#146577;font-size:11px;font-weight:700">Changes pending</span>
+  {% for item in current_change.changes if item.sector == 'Charter' %}<p>{{ item.field }}: <del style="color:#8b9fa9">{{ item.before or '—' }}</del><br><strong>{{ item.after or '—' }}</strong></p>{% endfor %}
+  {% if is_approved_amendment %}
+  {% if can_operate %}<form method="post" action="{{ url_for('ui.ops_charter_request_decide_amendment', request_id=change_request.id) }}" class="brief-form">
+    <input type="hidden" name="csrf_token" value="{{ apg_csrf_token }}"><input type="hidden" name="change_token" value="{{ current_change.token }}">
+    <label class="wide">Decision note<input name="decision_note" placeholder="Optional approval or rejection note"></label>
+    <button class="btn" type="submit" name="action" value="approve">Approve changes</button>
+    <button class="btn secondary" type="submit" name="action" value="reject">Reject changes</button>
+  </form>{% endif %}
+  {% endif %}
+</div>
+{% endif %}

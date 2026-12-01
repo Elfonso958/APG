@@ -1,0 +1,8 @@
+{% macro changed_value(sector, key, fallback='—', color='inherit') -%}
+  {%- set change = sector.get('_changes', {}).get(key) -%}
+  {%- if change -%}
+    <del title="Original" style="display:block;color:#8b9fa9;font-size:12px;font-weight:400;text-decoration:line-through">{{ change.before or fallback }}</del><strong title="Proposed" style="display:block;margin-top:3px;color:{{ color }}">{{ change.after or fallback }}</strong>
+  {%- else -%}
+    {%- set value = sector.get(key) -%}{{ fallback if value is none or value == '' else value }}
+  {%- endif -%}
+{%- endmacro %}

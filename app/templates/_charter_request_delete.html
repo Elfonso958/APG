@@ -1,0 +1,6 @@
+{% if can_delete %}
+<form method="post" action="{{ url_for('ui.ops_charter_request_delete', request_id=delete_request.id) }}" onsubmit="return confirm('Delete this pending charter request? This cannot be undone.');">
+  <input type="hidden" name="csrf_token" value="{{ apg_csrf_token }}">
+  <button class="btn secondary delete-draft" type="submit">Delete pending charter</button>
+</form>
+{% endif %}

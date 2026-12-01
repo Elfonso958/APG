@@ -4375,6 +4375,22 @@ def _find_apg_plan_id_by_local_clock(
     return best_pid
 
 
+def _saved_closed_plan_matches_row(row: dict, saved_plan_id: int, plan: dict) -> bool:
+    """Verify a saved closed plan before displaying its link on the board."""
+    if not isinstance(plan, dict) or _plan_id_from_row(plan) != saved_plan_id:
+        return False
+    if str(plan.get("stage") or "").lower() != "closed":
+        return False
+    plan_key = _plan_key_from_apg_row(plan)
+    flight = normalize_flight_no((row.get("flight") or row.get("Flight") or "").strip())
+    dep = to_icao(row.get("dep") or row.get("Dep"))
+    dest = to_icao(row.get("dest") or row.get("Dest") or row.get("ades") or row.get("arr") or row.get("Arr"))
+    if not plan_key or not flight or not dep or not dest or plan_key[:3] != (flight, dep, dest):
+        return False
+    plan_time = _utc_min_dt_from_key(plan_key[3])
+    return bool(plan_time and _find_apg_plan_id_by_local_clock(row, [(plan_time, saved_plan_id)]) == saved_plan_id)
+
+
 def attach_apg_presence_to_rows(
     rows: list[dict],
     window_from_utc: datetime,
@@ -4401,8 +4417,7 @@ def attach_apg_presence_to_rows(
     )
 
     try:
-        # Active statuses already include every linkable plan. Avoid a second
-        # unfiltered scan of historical plans during every Gantt refresh.
+        # Avoid a second unfiltered scan of historical plans on each refresh.
         if os.getenv("APG_GANTT_RECON_WIDEN", "0").lower() in ("1", "true", "yes"):
             plans_all = apg_get_plan_list(apg_bearer, page_size=200, after=None)
             for p in plans_all:
@@ -4432,19 +4447,41 @@ def attach_apg_presence_to_rows(
 
     state_plan_by_fid: dict[str, int] = {}
     manual_plan_by_fid: dict[str, int] = {}
+    state_owners_by_plan: dict[int, set[str]] = {}
     try:
         from app.models import SyncFlightState, ManualApgFlightLink
         for state in SyncFlightState.query.filter(SyncFlightState.apg_id.isnot(None)).all():
             if state.envision_flight_id and state.apg_id:
                 state_plan_by_fid[str(state.envision_flight_id)] = int(state.apg_id)
+                state_owners_by_plan.setdefault(int(state.apg_id), set()).add(str(state.envision_flight_id))
         for link in ManualApgFlightLink.query.all():
             manual_plan_by_fid[str(link.envision_flight_id)] = int(link.apg_plan_id)
     except Exception:
         state_plan_by_fid = {}
     # 3) Attach APG plan ids
+    closed_plan_cache: dict[int, Optional[dict]] = {}
     for r in rows:
         fid = r.get("envision_flight_id")
         plan_id = manual_plan_by_fid.get(str(fid)) if fid not in (None, "") else None
+        saved_plan_id = state_plan_by_fid.get(str(fid)) if fid not in (None, "") else None
+        # The active-status list excludes closed plans. Look up only the saved
+        # ID, and require an unambiguous owner and matching flight/route/time.
+        # Do this before fuzzy matching so a different active sector cannot win.
+        if (plan_id is None and saved_plan_id is not None
+                and saved_plan_id not in existing_index.values()
+                and state_owners_by_plan.get(saved_plan_id) == {str(fid)}
+                and all(other_fid == str(fid) or other_pid != saved_plan_id
+                        for other_fid, other_pid in manual_plan_by_fid.items())):
+            if saved_plan_id not in closed_plan_cache:
+                try:
+                    closed_plan_cache[saved_plan_id] = apg_plan_get_details(apg_bearer, saved_plan_id)
+                except Exception:
+                    logging.warning("Could not verify saved APG plan %s", saved_plan_id, exc_info=True)
+                    closed_plan_cache[saved_plan_id] = None
+            closed_plan = closed_plan_cache[saved_plan_id]
+            if _saved_closed_plan_matches_row(r, saved_plan_id, closed_plan):
+                plan_id = saved_plan_id
+                plan_status_by_id[plan_id] = str(closed_plan.get("status") or closed_plan.get("stage") or "")
         if plan_id is None:
             plan_id = _find_apg_plan_id_for_row(r, existing_index, existing_candidates_by3)
         if plan_id is None:

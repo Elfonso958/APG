@@ -145,6 +145,9 @@ class CharterRequest(db.Model):
     decision_note = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
     decided_at = db.Column(db.DateTime, nullable=True)
+    archived_at = db.Column(db.DateTime, nullable=True)
+    archived_by = db.Column(db.String(255), nullable=True)
+    change_history_json = db.Column(db.Text, nullable=False, default="[]")
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 

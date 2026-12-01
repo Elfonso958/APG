@@ -49,7 +49,7 @@ class ApgAccountTest(unittest.TestCase):
 
         users_page = self.client.get("/admin/users")
         self.assertEqual(users_page.status_code, 200)
-        self.assertIn(b"APG users", users_page.data)
+        self.assertIn(b"Create local account", users_page.data)
 
         created = self.client.post("/admin/users", data={
             "csrf_token": self.csrf_token(),
@@ -62,6 +62,7 @@ class ApgAccountTest(unittest.TestCase):
         agent = AppUser.query.filter_by(email="agent@example.test").first()
         self.assertIsNotNone(agent)
         self.assertFalse(agent.is_admin)
+        self.assertEqual(agent.auth_provider, "local")
 
         saved_email_settings = self.client.post("/admin/email-settings", data={
             "csrf_token": self.csrf_token(),
@@ -71,6 +72,43 @@ class ApgAccountTest(unittest.TestCase):
         self.assertEqual(saved_email_settings.status_code, 302)
         settings = db.session.get(EmailSettings, 1)
         self.assertEqual(settings.flight_operations_email, "flightops@example.test, duty@example.test")
+
+    def test_directory_refresh_preserves_local_account_and_password(self):
+        from app.views import sync_envision_user_directory
+        from werkzeug.security import generate_password_hash
+
+        local = AppUser(
+            email="local@example.test", display_name="Local account",
+            password_hash=generate_password_hash("local-password-123"),
+            auth_provider="local", is_active=True,
+        )
+        db.session.add(local)
+        db.session.commit()
+        local_id = local.id
+        original_hash = local.password_hash
+        with patch("app.views.envision_authenticate", return_value={"token": "test"}), patch(
+            "app.views.envision_get_employees",
+            return_value=[{"id": 123, "username": "directory-user", "email": local.email}],
+        ):
+            sync_envision_user_directory()
+            sync_envision_user_directory()
+
+        self.assertEqual(local.auth_provider, "local")
+        self.assertEqual(local.password_hash, original_hash)
+        self.assertIsNone(local.envision_username)
+        self.assertEqual(AppUser.query.count(), 2)
+        directory_user = AppUser.query.filter_by(envision_username="directory-user").one()
+        self.assertFalse(directory_user.is_active)
+        self.client.get("/account/login")
+        with patch("app.views.envision_authenticate_with_credentials") as envision_login:
+            response = self.client.post("/account/login", data={
+                "csrf_token": self.csrf_token(), "identity": local.email,
+                "password": "local-password-123",
+            })
+        self.assertEqual(response.status_code, 302)
+        envision_login.assert_not_called()
+        with self.client.session_transaction() as session:
+            self.assertEqual(session["apg_user_id"], local_id)
 
     def test_admin_pages_require_a_local_apg_login(self):
         response = self.client.get("/admin/users")

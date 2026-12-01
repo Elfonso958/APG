@@ -1,14 +1,60 @@
 import unittest
+from unittest.mock import patch, MagicMock
 from datetime import datetime, timezone
 
 from app.sync.envision_apg_sync import (
     _find_apg_plan_id_by_local_clock,
     _sync_plan_id_for_key,
     _cached_plan_owner_is_unambiguous,
+    _saved_closed_plan_matches_row,
+    attach_apg_presence_to_rows,
 )
 
 
 class ApgPlanLinkingTests(unittest.TestCase):
+    def test_closed_plan_is_verified_against_flight_route_and_time(self):
+        row = {"flight": "3C532", "dep": "CHT", "ades": "WLG", "std_utc": "2026-11-26T19:45:00+00:00"}
+        plan = {"id": "4973208", "flight_no": "CVA532", "adep": "NZCI", "ades": "NZWN", "eobt": "2026-11-26T19:45:00+00:00", "status": "favourite", "stage": "closed"}
+        self.assertTrue(_saved_closed_plan_matches_row(row, 4973208, plan))
+        self.assertFalse(_saved_closed_plan_matches_row(row, 4973209, plan))
+        self.assertFalse(_saved_closed_plan_matches_row({**row, "ades": "AKL"}, 4973208, plan))
+        self.assertFalse(_saved_closed_plan_matches_row({**row, "std_utc": "2026-11-27T19:45:00+00:00"}, 4973208, plan))
+        self.assertFalse(_saved_closed_plan_matches_row(row, 4973208, {**plan, "stage": "draft"}))
+
+    def test_board_uses_saved_closed_plan_before_other_active_plan(self):
+        row = {"envision_flight_id": 80182, "flight": "3C532", "dep": "CHT", "ades": "WLG", "std_utc": "2026-11-26T19:45:00+00:00"}
+        plan = {"id": "4973208", "flight_no": "CVA532", "adep": "NZCI", "ades": "NZWN", "eobt": "2026-11-26T19:45:00+00:00", "status": "favourite", "stage": "closed"}
+        state = MagicMock(envision_flight_id="80182", apg_id=4973208)
+        sync_model = MagicMock()
+        sync_model.query.filter.return_value.all.return_value = [state]
+        manual_model = MagicMock()
+        manual_model.query.all.return_value = []
+        active = {("CVA532", "NZCI", "NZWN", "2026-11-26T20:45Z"): 5000000}
+        with patch("app.models.SyncFlightState", sync_model), patch("app.models.ManualApgFlightLink", manual_model), \
+             patch("app.sync.envision_apg_sync.apg_login", return_value={"authorization": "token"}), \
+             patch("app.sync.envision_apg_sync.build_existing_plan_index", return_value=active), \
+             patch("app.sync.envision_apg_sync.apg_plan_get_details", return_value=plan):
+            attach_apg_presence_to_rows([row], datetime(2026, 11, 26, tzinfo=timezone.utc), datetime(2026, 11, 28, tzinfo=timezone.utc))
+        self.assertEqual(row["apg_plan_id"], 4973208)
+        self.assertEqual(row["apg_plan_status"], "favourite")
+
+    def test_board_does_not_restore_duplicate_saved_plan(self):
+        row = {"envision_flight_id": 80182, "flight": "3C532", "dep": "CHT", "ades": "WLG", "std_utc": "2026-11-26T19:45:00+00:00"}
+        sync_model = MagicMock()
+        sync_model.query.filter.return_value.all.return_value = [
+            MagicMock(envision_flight_id="80182", apg_id=4973208),
+            MagicMock(envision_flight_id="80183", apg_id=4973208),
+        ]
+        manual_model = MagicMock()
+        manual_model.query.all.return_value = []
+        with patch("app.models.SyncFlightState", sync_model), patch("app.models.ManualApgFlightLink", manual_model), \
+             patch("app.sync.envision_apg_sync.apg_login", return_value={"authorization": "token"}), \
+             patch("app.sync.envision_apg_sync.build_existing_plan_index", return_value={}), \
+             patch("app.sync.envision_apg_sync.apg_plan_get_details") as get_plan:
+            attach_apg_presence_to_rows([row], datetime(2026, 11, 26, tzinfo=timezone.utc), datetime(2026, 11, 28, tzinfo=timezone.utc))
+        get_plan.assert_not_called()
+        self.assertFalse(row["apg_has_plan"])
+
     def test_matches_plan_on_same_nz_operating_date(self):
         row = {"std_utc": "2026-08-26T19:00:00+00:00"}
         candidates = [

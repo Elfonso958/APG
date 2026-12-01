@@ -1,0 +1,75 @@
+{% from '_charter_schedule_values.html' import changed_value %}
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#edf3f6;color:#173343;font-family:Arial,Helvetica,sans-serif">
+<div style="display:none;max-height:0;overflow:hidden;mso-hide:all">{{ charter_request.reference }} — {{ charter_request.title }} · {{ sector_count }} flight sectors awaiting Operations approval.</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:#edf3f6"><tr><td align="center" style="padding:28px 12px">
+<table role="presentation" width="760" cellpadding="0" cellspacing="0" style="width:100%;max-width:760px;border-collapse:collapse;background:#ffffff;border:1px solid #dae4e9">
+  <tr><td style="padding:30px;background:#082f43;color:#ffffff">
+    <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 22px"><tr><td style="padding:10px 14px;background:#ffffff;border-radius:6px"><img src="{{ url_for('ui.charter_brand_asset', asset='main-logo', _external=True) }}" width="188" alt="AC Charters - An Air Chathams Service" style="display:block;width:188px;max-width:100%;height:auto;border:0"></td></tr></table>
+    <h1 style="margin:0 0 10px;font-size:27px;line-height:1.2;color:#ffffff">{{ 'Charter changes need approval' if change else 'New charter request' }}</h1>
+    <p style="margin:0;font-size:14px;line-height:1.6;color:#c8dce6">{{ 'Review the proposed changes and full itinerary below.' if change else 'A new charter has been submitted for Operations review.' }}</p>
+  </td></tr>
+  <tr><td style="padding:26px 30px 22px">
+    <p style="margin:0 0 10px;font-size:10px;font-weight:bold;letter-spacing:1px;color:#987027">PENDING OPERATIONS APPROVAL</p>
+    <h2 style="margin:0 0 6px;font-size:23px;line-height:1.3;color:#173b4e">{{ charter_request.title }}</h2>
+    <p style="margin:0;font-size:13px;color:#647e8c">Booking reference <strong style="color:#244b60">{{ charter_request.reference }}</strong></p>
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:22px;border-top:1px solid #e2eaf0;border-bottom:1px solid #e2eaf0"><tr>
+      <td width="50%" valign="top" style="padding:15px 12px 15px 0"><p style="margin:0 0 5px;font-size:10px;text-transform:uppercase;letter-spacing:1px;color:#7d929e">Submitted by</p><p style="margin:0;font-size:13px;color:#244b60;font-weight:bold">{{ submitted_by }}</p></td>
+      <td width="50%" valign="top" style="padding:15px 0"><p style="margin:0 0 5px;font-size:10px;text-transform:uppercase;letter-spacing:1px;color:#7d929e">Submitted at</p><p style="margin:0;font-size:13px;color:#244b60">{{ submitted_at }}</p></td>
+    </tr></table>
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:18px;background:#f4f8fa"><tr>
+      <td width="25%" valign="top" style="padding:14px"><strong style="font-size:21px;color:#086176">{{ aircraft_count }}</strong><br><span style="font-size:11px;color:#6b8390">Aircraft</span></td>
+      <td width="25%" valign="top" style="padding:14px"><strong style="font-size:21px;color:#086176">{{ sector_count }}</strong><br><span style="font-size:11px;color:#6b8390">Flight sectors</span></td>
+      <td width="50%" valign="top" style="padding:14px"><strong style="font-size:12px;line-height:1.5;color:#244b60">{{ operating_dates }}</strong><br><span style="font-size:11px;color:#6b8390">Operating dates</span></td>
+    </tr></table>
+  </td></tr>
+  {% if change %}<tr><td style="padding:0 30px 20px"><p style="margin:0;font-size:12px;line-height:1.6;color:#6b8390">Original values are crossed out, with proposed values directly underneath in the itinerary.</p>
+    {% for item in change.changes if item.sector == 'Charter' %}<p style="font-size:13px;color:#244b60">{{ item.field }}<br><del style="color:#8b9fa9">{{ item.before or 'Not specified' }}</del><br><strong>{{ item.after or 'Not specified' }}</strong></p>{% endfor %}
+  </td></tr>{% endif %}
+  <tr><td style="padding:0 30px 28px">
+    <h3 style="margin:0 0 7px;font-size:18px;color:#173b4e">Schedule summary</h3>
+    <p style="margin:0 0 14px;font-size:11px;color:#7d929e">All flight times are New Zealand local time.</p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;text-align:left;border:1px solid #dce7ec">
+      <thead><tr style="background:#eaf3f5;color:#5f7b89;font-size:10px"><th align="left" style="padding:11px 10px">DATE</th><th align="left" style="padding:11px 10px">AIRCRAFT</th><th align="left" style="padding:11px 10px">SECTOR</th><th align="left" style="padding:11px 10px">STD</th><th align="left" style="padding:11px 10px">STA</th></tr></thead>
+      <tbody>{% for group in aircraft_groups %}{% for sector in group.sectors %}<tr style="font-size:12px;color:#244b60">
+        <td valign="top" style="padding:12px 10px;border-top:1px solid #e2eaee">{{ changed_value(sector, 'date', 'TBC', '#086176') }}</td>
+        <td valign="top" style="padding:12px 10px;border-top:1px solid #e2eaee"><strong>{{ '%02d'|format(group.number) }}</strong><br><span style="font-size:10px;color:#7c939f">{{ changed_value(sector, 'aircraft', 'TBC', '#086176') }}</span></td>
+        <td valign="top" style="padding:12px 10px;border-top:1px solid #e2eaee;font-weight:bold">{{ changed_value(sector, 'route', 'TBC', '#086176') }}</td>
+        <td valign="top" style="padding:12px 10px;border-top:1px solid #e2eaee;white-space:nowrap">{{ changed_value(sector, 'std', 'TBC', '#086176') }}</td>
+        <td valign="top" style="padding:12px 10px;border-top:1px solid #e2eaee;white-space:nowrap">{{ changed_value(sector, 'sta', 'TBC', '#086176') }}{% if sector.overnight %}<br><span style="font-size:10px;color:#7c939f">+1 day</span>{% endif %}</td>
+      </tr>{% endfor %}{% endfor %}</tbody>
+    </table>
+  </td></tr>
+  <tr><td style="padding:0 30px 8px"><h3 style="margin:0 0 6px;font-size:18px;color:#173b4e">Sector details</h3><p style="margin:0 0 20px;font-size:12px;line-height:1.5;color:#7d929e">Full details for each flight below.</p>
+  {% for group in aircraft_groups %}
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:20px;border:1px solid #dce7ec;border-collapse:collapse">
+      <tr><td style="padding:13px 15px;background:#eaf3f5;border-bottom:1px solid #dce7ec"><strong style="font-size:13px;color:#175063">Aircraft {{ '%02d'|format(group.number) }}</strong><span style="font-size:12px;color:#5f7b89"> &nbsp;|&nbsp; {{ group.types|join(', ') }} &nbsp;|&nbsp; {{ group.sectors|length }} sector{{ '' if group.sectors|length == 1 else 's' }}</span></td></tr>
+      {% for sector in group.sectors %}
+      <tr><td style="padding:18px 15px;{% if not loop.first %}border-top:1px solid #dce7ec;{% endif %}">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+          <td valign="top"><p style="margin:0 0 6px;font-size:10px;letter-spacing:1px;color:#8096a2">SECTOR {{ '%02d'|format(sector.number) }} &nbsp; {{ changed_value(sector, 'flight_type', 'Not specified', '#086176') }}</p><p style="margin:0 0 5px;font-size:22px;font-weight:bold;color:#173b4e">{{ changed_value(sector, 'route', 'TBC', '#086176') }}</p><p style="margin:0;font-size:12px;color:#647e8c">{{ changed_value(sector, 'date', 'Not specified', '#086176') }}</p></td>
+          <td valign="top" align="right" style="padding-left:12px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="padding-right:18px"><span style="font-size:10px;color:#8096a2">STD</span><br><strong style="font-size:20px;line-height:1.7;color:#173b4e">{{ changed_value(sector, 'std', 'Not specified', '#086176') }}</strong></td><td><span style="font-size:10px;color:#8096a2">STA</span><br><strong style="font-size:20px;line-height:1.7;color:#086176">{{ changed_value(sector, 'sta', 'Not specified', '#086176') }}</strong>{% if sector.overnight %}<br><span style="font-size:10px;color:#647e8c">+1 day</span>{% endif %}</td></tr></table></td>
+        </tr></table>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:15px;font-size:12px;line-height:1.7">
+          <tr><td width="50%" valign="top" style="padding:6px 12px 6px 0"><span style="color:#7c939f">Flight number</span><br><strong style="color:#35586a">{{ sector.flight_number }}</strong></td><td width="50%" valign="top" style="padding:6px 0"><span style="color:#7c939f">Operating tail</span><br><span style="color:#35586a">{{ sector.tail }}</span></td></tr>
+          <tr><td colspan="2" valign="top" style="padding:6px 0"><span style="color:#7c939f">Aircraft type</span><br><span style="color:#35586a">{{ changed_value(sector, 'aircraft', 'TBC', '#086176') }}</span></td></tr>
+          <tr><td valign="top" style="padding:6px 12px 6px 0"><span style="color:#7c939f">Passengers</span><br><strong style="color:#35586a">{{ changed_value(sector, 'passengers', 'Not specified', '#086176') }}</strong></td><td valign="top" style="padding:6px 0"><span style="color:#7c939f">Baggage</span><br><span style="color:#35586a">{{ changed_value(sector, 'baggage', 'Not specified', '#086176') }}</span></td></tr>
+          <tr><td colspan="2" style="padding:8px 0 6px"><span style="color:#7c939f">Catering</span><br><span style="color:#35586a;white-space:pre-line;word-wrap:break-word">{{ changed_value(sector, 'catering', 'Not specified', '#086176') }}</span></td></tr>
+          <tr><td colspan="2" style="padding:8px 0 0"><span style="color:#7c939f">Flight notes &amp; special requirements</span><br><span style="color:#35586a;white-space:pre-line;word-wrap:break-word">{{ changed_value(sector, 'notes', 'Not specified', '#086176') }}</span></td></tr>
+        </table>
+      </td></tr>
+      {% endfor %}
+    </table>
+  {% endfor %}
+  </td></tr>
+  <tr><td align="center" style="padding:4px 30px 28px">
+    <table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="#086176" style="border-radius:7px;mso-padding-alt:15px 24px"><a href="{{ review_url }}" style="display:inline-block;padding:15px 24px;color:#ffffff;font-size:14px;font-weight:bold;text-decoration:none">{{ 'Review and approve changes' if change else 'Review charter & approve' }} &rarr;</a></td></tr></table>
+    <p style="margin:14px 0 0;font-size:12px;line-height:1.6;color:#7b919e">Sign in to APG to review {{ 'the amendment' if change else 'the itinerary, allocate aircraft tails' }} and record your decision.</p>
+    {% if change %}<p style="margin:12px 0 0;font-size:11px;line-height:1.6;color:#7b919e">Approval updates the APG charter request. Apply linked flight schedule changes in Envision separately after approval.</p>{% endif %}
+    <p style="margin:16px 0 0;font-size:11px;line-height:1.6;color:#8a9fa9;word-break:break-all">If the button does not open, use:<br><a href="{{ review_url }}" style="color:#086176">{{ review_url }}</a></p>
+  </td></tr>
+  <tr><td style="padding:16px 30px;border-top:1px solid #e2eaee;background:#f8fafb"><p style="margin:0;font-size:11px;color:#8096a2">AC Charters &middot; Air Chathams &nbsp; / &nbsp; Charter Operations</p><p style="margin:5px 0 0;font-size:10px;color:#96a6ae">Submitted through the staff operations portal. Use APG to keep the charter record up to date.</p></td></tr>
+</table>
+</td></tr></table>
+</body></html>

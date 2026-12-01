@@ -3,34 +3,30 @@
   const form = document.getElementById('requestForm');
   if (!groupsEl || !form) return;
   const cateringServices = Array.isArray(window.charterRequestCateringServices) ? window.charterRequestCateringServices : [];
-  const airports = { AKL:[-37.008,174.792],WLG:[-41.327,174.805],CHC:[-43.489,172.532],DUD:[-45.928,170.198],IVC:[-46.412,168.313],ZQN:[-45.021,168.739],ROT:[-38.109,176.317],TRG:[-37.672,176.197],NPL:[-39.008,174.179],NPE:[-39.465,176.870],PMR:[-40.320,175.617],NSN:[-41.299,173.221],WSZ:[-41.739,171.580],TUO:[-38.740,176.084],GIS:[-38.663,177.978],KKE:[-35.262,173.912],WAG:[-39.962,175.025],TEU:[-45.533,167.650],TBU:[-21.241,-175.149],VAV:[-18.586,-173.962],HPA:[-19.777,-174.341] };
+  const { parseTime, formatTime, estimateArrival } = window.CharterTiming;
   let nextGroup = 2;
   let aircraftGroups = [{ id: 'aircraft-1', aircraft_type: '', rows: [{}] }];
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[char]));
   const airport = value => String(value || '').trim().toUpperCase();
-  const radians = value => value * Math.PI / 180;
-  const parseTime = value => { const clean = String(value || '').trim().replace(':',''); if (!/^\d{3,4}$/.test(clean)) return null; const h=Number(clean.slice(0,-2)), m=Number(clean.slice(-2)); return h < 24 && m < 60 ? h*60+m : null; };
-  const formatTime = value => { const time=((value%1440)+1440)%1440; return `${String(Math.floor(time/60)).padStart(2,'0')}${String(time%60).padStart(2,'0')}`; };
-  const estimateArrival = (row, aircraftType) => {
-    const start=parseTime(row.std), from=airports[airport(row.dep)], to=airports[airport(row.arr)];
-    if (start === null || !from || !to || !aircraftType) return '';
-    const angle=2*Math.asin(Math.sqrt(Math.sin((radians(to[0])-radians(from[0]))/2)**2+Math.cos(radians(from[0]))*Math.cos(radians(to[0]))*Math.sin((radians(to[1])-radians(from[1]))/2)**2));
-    const minutes=(angle*3440.065/(aircraftType === 'ATR72' ? 275 : 250))*60+12;
-    return formatTime(start + Math.ceil(minutes / 5) * 5);
-  };
+  const labels={date:'Operating date',dep:'From',arr:'To',std:'STD',sta:'STA',flight_type:'Flight type',passengers:'Passengers',baggage:'Baggage',catering:'Catering',notes:'Notes'};
   const rowInput = (group, row, rowIndex, key) => {
-    const value = row[key] || '', data = `data-group="${group.id}" data-row="${rowIndex}" data-key="${key}"`;
-    if (key === 'flight_type') return `<select ${data}><option value="Charter" ${value === 'Charter' || !value ? 'selected' : ''}>Charter</option><option value="Charter Positioning" ${value === 'Charter Positioning' ? 'selected' : ''}>Charter Positioning</option></select>`;
+    const value=row[key] ?? '', data=`data-group="${group.id}" data-row="${rowIndex}" data-key="${key}"`;
+    if (key === 'flight_type') return `<select ${data}><option value="Charter" ${value === 'Charter' || !value ? 'selected' : ''}>Charter</option><option value="Charter Positioning" ${value === 'Charter Positioning' ? 'selected' : ''}>Positioning</option></select>`;
     if (key === 'catering') return `<select ${data}><option value="">No catering selected</option>${cateringServices.map(item => `<option value="${esc(item)}" ${value === item ? 'selected' : ''}>${esc(item)}</option>`).join('')}</select>`;
-    return `<input ${key === 'date' ? 'type="date"' : ''} ${data} value="${esc(value)}" ${key === 'sta' ? 'placeholder="Calculated"' : ''}>`;
+    const placeholders={dep:'AKL',arr:'WLG',std:'0900',sta:'Auto',passengers:'e.g. 32',baggage:'Weight or details',notes:'Special requirements or flight notes'};
+    return `<input ${key === 'date' ? 'type="date"' : ''} ${data} value="${esc(value)}" ${placeholders[key] ? `placeholder="${placeholders[key]}"` : ''} ${['dep','arr'].includes(key) ? 'class="request-airport-input" maxlength="4"' : ''} ${['std','sta'].includes(key) ? 'class="request-time-input" inputmode="numeric" maxlength="5"' : ''}>`;
   };
+  const field=(group,row,index,key)=>`<label class="request-field request-field-${key}"><span>${labels[key]}${key === 'sta' ? '<small>Auto estimate</small>' : ''}</span>${rowInput(group,row,index,key)}</label>`;
   const render = () => {
-    groupsEl.innerHTML = aircraftGroups.map((group, groupIndex) => `<section class="request-aircraft-card" data-card="${group.id}">
-      <div class="request-aircraft-header"><div><span class="request-step">Aircraft ${groupIndex + 1}</span><h3>${group.aircraft_type === 'ATR72' ? 'ATR 72' : group.aircraft_type === 'SF34' ? 'Saab 340' : 'Choose aircraft type'}</h3><p>All sectors in this group will be planned against one operating tail.</p></div><div class="request-aircraft-actions"><label>Copy offset (min)<input type="number" min="0" max="720" step="5" value="${group.copy_offset ?? 15}" data-offset-group="${group.id}"></label><button class="btn secondary" type="button" data-copy-group="${group.id}">Copy flights</button>${aircraftGroups.length > 1 ? `<button class="request-remove-aircraft" type="button" data-remove-group="${group.id}">Remove aircraft</button>` : ''}</div></div>
-      <label class="request-aircraft-select">Aircraft type<select data-aircraft-group="${group.id}"><option value="">Select aircraft</option><option value="SF34" ${group.aircraft_type === 'SF34' ? 'selected' : ''}>Saab 340 (SF34)</option><option value="ATR72" ${group.aircraft_type === 'ATR72' ? 'selected' : ''}>ATR 72</option></select></label>
-      <div class="brief-table-wrap request-sector-table"><table><thead><tr><th>Date</th><th>Dep</th><th>Arr</th><th>STD</th><th>STA</th><th>Flight type</th><th>Passengers</th><th>Baggage</th><th>Catering</th><th>Notes</th><th></th></tr></thead><tbody>${group.rows.map((row, index) => `<tr>${['date','dep','arr','std','sta','flight_type','passengers','baggage','catering','notes'].map(key => `<td>${rowInput(group,row,index,key)}</td>`).join('')}<td><button class="remove-row" type="button" data-remove-row="${group.id}:${index}" aria-label="Remove sector">×</button></td></tr>`).join('')}</tbody></table></div>
-      <button class="btn secondary request-add-sector" type="button" data-add-sector="${group.id}">+ Add sector</button>
+    groupsEl.innerHTML=aircraftGroups.map((group,groupIndex)=>`<section class="request-aircraft-card" data-card="${group.id}">
+      <div class="request-aircraft-header"><div class="request-aircraft-identity"><span class="request-aircraft-icon" aria-hidden="true">&#9992;</span><div><h4>Aircraft ${String(groupIndex+1).padStart(2,'0')}</h4><p>${group.rows.length} sector${group.rows.length === 1 ? '' : 's'} in this rotation</p></div></div>
+      <label class="request-aircraft-select"><span>Aircraft type</span><select data-aircraft-group="${group.id}"><option value="">Choose aircraft type</option><option value="SF34" ${group.aircraft_type === 'SF34' ? 'selected' : ''}>Saab 340 &middot; SF34</option><option value="ATR72" ${group.aircraft_type === 'ATR72' ? 'selected' : ''}>ATR 72</option></select></label>
+      <div class="request-aircraft-actions"><details class="request-copy-options"><summary>Duplicate aircraft</summary><div class="request-copy-panel"><label>Time offset (minutes)<input type="number" min="0" max="720" step="5" value="${group.copy_offset ?? 15}" data-offset-group="${group.id}"></label><button class="btn secondary" type="button" data-copy-group="${group.id}">Duplicate with flights</button></div></details>${aircraftGroups.length>1 ? `<button class="request-remove-aircraft" type="button" data-remove-group="${group.id}" aria-label="Remove aircraft ${groupIndex+1}">&#215;</button>` : ''}</div></div>
+      <div class="request-sectors">${group.rows.map((row,index)=>`<section class="request-sector"><div class="request-sector-heading"><h5><span>${String(index+1).padStart(2,'0')}</span> Flight sector</h5><button class="request-remove-sector" type="button" data-remove-row="${group.id}:${index}" aria-label="Remove sector ${index+1} from aircraft ${groupIndex+1}">Remove</button></div><div class="request-route-fields">${['date','dep','arr','std','sta'].map(key=>field(group,row,index,key)).join('')}</div><div class="request-detail-fields">${['flight_type','passengers','baggage','catering','notes'].map(key=>field(group,row,index,key)).join('')}</div></section>`).join('')}</div>
+      <button class="btn secondary request-add-sector" type="button" data-add-sector="${group.id}">+ Add flight sector</button>
     </section>`).join('');
+    const summary=document.getElementById('requestPlanSummary'),count=aircraftGroups.reduce((total,group)=>total+group.rows.length,0);
+    if (summary) summary.textContent=`${aircraftGroups.length} aircraft \u00b7 ${count} sector${count === 1 ? '' : 's'}`;
   };
   const getGroup = id => aircraftGroups.find(group => group.id === id);
   const calculate = (group, row) => { const arrival=estimateArrival(row,group.aircraft_type); if (arrival) { row.sta=arrival; row.calculated_sta=arrival; } };
