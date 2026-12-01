@@ -5299,12 +5299,19 @@
         { ...submitSteps[1], state: "active", detail: `${cargoLoadRows.length} load entries being sent` },
         submitSteps[2],
       ]);
-      const resp = await fetch(apgPushUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const data = await resp.json();
+      const send = () => fetch(apgPushUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      let resp = await send();
+      let data = await resp.json();
+      if (resp.status === 409 && data.code === "jumpseat_cabin_seat") {
+        closeApgSubmitModal();
+        const proceed = await showApgConfirmModal("Jumpseat and cabin seat", [data.error, "If you continue, APG will use the jumpseat load and exclude the cabin-seat load. Confirm the physical seating arrangement first."], "Submit Anyway");
+        if (!proceed) return;
+        payload.confirmed_jumpseat_cabin_seat = data.seat;
+        payload.confirmed_jumpseat_revision = data.revision;
+        openApgSubmitModal("Submitting to APG", submitSteps);
+        resp = await send();
+        data = await resp.json();
+      }
       if (!resp.ok || !data.ok) throw new Error(data.error || `Submit failed (${resp.status})`);
       updateApgSubmitModal("Submitting to APG", [
         { ...submitSteps[0], state: "done", detail: `${Array.isArray(payload.pax_list) ? payload.pax_list.length : 0} passenger records included` },
@@ -5477,12 +5484,13 @@
       f.cargoAllocationRevision = Number(saved?.revision || 0);
       jumpseatFlight = f;
       jumpseatPassengerSelect.innerHTML = '<option value="manual">Enter a name manually</option>';
-      (f.pax_list || []).forEach((p, i) => { const option = document.createElement("option"); option.value = String(i); option.textContent = `${paxName(p)} ? ${p.BookingReferenceID || "No locator"} ? ${p.Seat || p.SeatNumber || "No seat"}`; jumpseatPassengerSelect.appendChild(option); });
       const match = (f.pax_list || []).findIndex((p) => f.jumpseatPassenger && ["BookingReferenceID", "NamePrefix", "GivenName", "Surname", "DateOfBirth"].every((k) => !f.jumpseatPassenger[k] || String(p[k] || "").trim().toUpperCase() === f.jumpseatPassenger[k]));
+      (f.pax_list || []).forEach((p, i) => { const seat = String(p.Seat || p.SeatNumber || p.SeatNo || "").trim(); if (seat && i !== match) return; const option = document.createElement("option"); option.value = String(i); option.textContent = `${paxName(p)} ? ${p.BookingReferenceID || "No locator"}${seat ? ` ? now has seat ${seat}` : ""}`; option.disabled = Boolean(seat); jumpseatPassengerSelect.appendChild(option); });
       jumpseatPassengerSelect.value = match >= 0 ? String(match) : "manual";
       jumpseatNameInput.value = f.jumpseatName;
       jumpseatNameInput.readOnly = match >= 0;
-      jumpseatStatus.textContent = f.jumpseatOccupied && !f.jumpseatName ? "An existing jumpseat passenger has no name. Enter a name or remove the assignment." : "";
+      const currentSeat = match >= 0 ? String(f.pax_list[match].Seat || f.pax_list[match].SeatNumber || f.pax_list[match].SeatNo || "").trim() : "";
+      jumpseatStatus.textContent = currentSeat ? `This passenger now has cabin seat ${currentSeat} in Zenith. Remove the jumpseat assignment or resolve the seat before saving.` : (f.jumpseatOccupied && !f.jumpseatName ? "An existing jumpseat passenger has no name. Enter a name or remove the assignment." : "");
       document.getElementById("jumpseatPassengerRemove").hidden = !f.jumpseatOccupied;
       jumpseatDialog.showModal();
       queueMicrotask(() => { jumpseatNameInput.focus(); jumpseatNameInput.select(); });
@@ -5515,6 +5523,7 @@
     if (!name) { jumpseatNameInput.reportValidity(); return; }
     if (jumpseatPassengerSelect.value !== "manual") {
       const chosen = jumpseatFlight.pax_list[Number(jumpseatPassengerSelect.value)];
+      if (String(chosen.Seat || chosen.SeatNumber || chosen.SeatNo || "").trim()) { jumpseatStatus.textContent = "This passenger has a cabin seat. Remove their seat allocation before assigning the jumpseat."; return; }
       const keys = ["BookingReferenceID", "NamePrefix", "GivenName", "Surname", "DateOfBirth"];
       const matches = jumpseatFlight.pax_list.filter((p) => keys.every((k) => !String(chosen[k] || "").trim() || String(p[k] || "").trim().toUpperCase() === String(chosen[k]).trim().toUpperCase()));
       if (matches.length !== 1) { jumpseatStatus.textContent = "This passenger cannot be uniquely identified. Update the Zenith passenger details first."; return; }

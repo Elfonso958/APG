@@ -3629,6 +3629,8 @@ def api_dcs_jumpseat(flight_id: str):
     passenger = data.get("passenger")
     if passenger is not None and (not isinstance(passenger, dict) or not name):
         return jsonify(ok=False, error="Invalid passenger selection."), 400
+    if passenger is not None and str(passenger.get("Seat") or passenger.get("SeatNumber") or passenger.get("SeatNo") or "").strip():
+        return jsonify(ok=False, error="Passengers with an allocated seat cannot be newly assigned to the jumpseat."), 400
     identity = passenger_identity(passenger) if passenger is not None else None
     if identity and not (identity["GivenName"] or identity["Surname"]):
         return jsonify(ok=False, error="Selected passenger has no identifiable name."), 400
@@ -3761,6 +3763,9 @@ def api_dcs_push_to_apg():
         matches = matching_indexes(pax_list, jumpseat_identity)
         if len(matches) != 1:
             return jsonify(ok=False, error="The selected jumpseat passenger could not be uniquely found in the passenger list. Re-select them before submitting."), 409
+        cabin_seat = str(pax_list[matches[0]].get("Seat") or pax_list[matches[0]].get("SeatNumber") or pax_list[matches[0]].get("SeatNo") or "").strip().upper()
+        if cabin_seat and (str(data.get("confirmed_jumpseat_cabin_seat") or "").strip().upper() != cabin_seat or str(data.get("confirmed_jumpseat_revision") or "") != str(cargo_row.revision)):
+            return jsonify(ok=False, code="jumpseat_cabin_seat", seat=cabin_seat, revision=cargo_row.revision, error=f"The jumpseat passenger now has cabin seat {cabin_seat} in Zenith. Review this allocation before submitting."), 409
         if not is_dcs_passenger_boarded_or_flown(pax_list[matches[0]]):
             return jsonify(ok=False, error="The selected jumpseat passenger is not boarded or flown in Zenith."), 409
         apg_pax_list = [p for i, p in enumerate(pax_list) if i != matches[0]]

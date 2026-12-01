@@ -56,7 +56,7 @@ class JumpseatTests(unittest.TestCase):
     def test_selected_passenger_is_marked_without_duplicate(self, fetch, crew):
         pax = {'GivenName': 'Jane', 'Surname': 'Smith', 'BookingReferenceID': 'ABC123', 'Seat': '2A', 'Status': 'BOARDED', 'PassengerType': 'AD'}
         fetch.return_value = {'Flights': [{'Origin': 'WLG', 'Destination': 'CHT', 'Passengers': [pax]}]}
-        self.client.put('/api/dcs/cargo-allocation/123/jumpseat', json={'name': 'Jane Smith', 'passenger': pax, 'expected_revision': 0})
+        self.client.put('/api/dcs/cargo-allocation/123/jumpseat', json={'name': 'Jane Smith', 'passenger': {**pax, 'Seat': ''}, 'expected_revision': 0})
         response = self.client.post('/api/dcs/manifest_preview', json={'dep': 'WLG', 'ades': 'CHT', 'date': '2026-12-01', 'designator': '3C', 'number': '1', 'envision_flight_id': 123, 'pax_list': [pax]})
         self.assertEqual(response.status_code, 200)
         html = response.get_json()['html']
@@ -76,7 +76,7 @@ class JumpseatTests(unittest.TestCase):
     def test_selected_checked_in_jumpseat_in_boarded_manifest(self, fetch, crew):
         pax = {'GivenName': 'Jane', 'Surname': 'Smith', 'BookingReferenceID': 'ABC123', 'Seat': '2A', 'Status': 'CHECKED_IN', 'PassengerType': 'AD'}
         fetch.return_value = {'Flights': [{'Origin': 'WLG', 'Destination': 'CHT', 'Passengers': [pax]}]}
-        self.client.put('/api/dcs/cargo-allocation/123/jumpseat', json={'name': 'Jane Smith', 'passenger': pax, 'expected_revision': 0})
+        self.client.put('/api/dcs/cargo-allocation/123/jumpseat', json={'name': 'Jane Smith', 'passenger': {**pax, 'Seat': ''}, 'expected_revision': 0})
         response = self.client.post('/api/dcs/manifest_preview', json={'dep': 'WLG', 'ades': 'CHT', 'date': '2026-12-01', 'designator': '3C', 'number': '1', 'envision_flight_id': 123, 'pax_list': [pax]})
         self.assertEqual(response.status_code, 200)
         html = response.get_json()['html']
@@ -85,12 +85,27 @@ class JumpseatTests(unittest.TestCase):
         self.assertIn('CHECKED_IN', html)
         self.assertIn('plus selected jumpseat passenger', html)
 
+    def test_seated_passenger_cannot_be_newly_assigned(self):
+        response = self.client.put('/api/dcs/cargo-allocation/123/jumpseat', json={'name': 'Jane Smith', 'passenger': {'GivenName': 'Jane', 'Surname': 'Smith', 'Seat': '2A'}, 'expected_revision': 0})
+        self.assertEqual(response.status_code, 400)
+
+    @patch('app.routes.update_apg_plan_from_dcs_row')
+    def test_later_cabin_seat_requires_confirmation(self, update):
+        pax = {'GivenName': 'Jane', 'Surname': 'Smith', 'BookingReferenceID': 'ABC123', 'Status': 'BOARDED'}
+        self.client.put('/api/dcs/cargo-allocation/123/jumpseat', json={'name': 'Jane Smith', 'passenger': pax, 'expected_revision': 0})
+        pax['Seat'] = '2A'
+        response = self.client.post('/api/dcs/push_to_apg', json={'apg_plan_id': 1, 'dep': 'WLG', 'date': '2026-12-01', 'designator': '3C', 'flight_number': '1', 'envision_flight_id': 123, 'pax_list': [pax], 'preview_only': True})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.get_json()['code'], 'jumpseat_cabin_seat')
+        self.assertEqual(response.get_json()['seat'], '2A')
+        update.assert_not_called()
+
     @patch('app.routes.update_apg_plan_from_dcs_row', return_value={})
     @patch('app.routes.apg_login', return_value={'authorization': 'token'})
     def test_selected_passenger_excluded_from_apg_seat_load(self, login, update):
         pax = {'GivenName': 'Jane', 'Surname': 'Smith', 'BookingReferenceID': 'ABC123', 'Seat': '2A', 'Status': 'BOARDED'}
-        self.client.put('/api/dcs/cargo-allocation/123/jumpseat', json={'name': 'Jane Smith', 'passenger': pax, 'expected_revision': 0})
-        response = self.client.post('/api/dcs/push_to_apg', json={'apg_plan_id': 1, 'dep': 'WLG', 'date': '2026-12-01', 'designator': '3C', 'flight_number': '1', 'envision_flight_id': 123, 'pax_list': [pax], 'preview_only': True})
+        self.client.put('/api/dcs/cargo-allocation/123/jumpseat', json={'name': 'Jane Smith', 'passenger': {**pax, 'Seat': ''}, 'expected_revision': 0})
+        response = self.client.post('/api/dcs/push_to_apg', json={'apg_plan_id': 1, 'dep': 'WLG', 'date': '2026-12-01', 'designator': '3C', 'flight_number': '1', 'envision_flight_id': 123, 'pax_list': [pax], 'preview_only': True, 'confirmed_jumpseat_cabin_seat': '2A', 'confirmed_jumpseat_revision': 1})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(update.call_args.kwargs['dcs_flight']['Passengers'], [])
         self.assertEqual(update.call_args.kwargs['jumpseat_load'], 86)
