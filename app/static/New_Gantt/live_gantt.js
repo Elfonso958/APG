@@ -5533,7 +5533,13 @@
     const cargoScrollTop = cargoScroll?.scrollTop || 0;
     jumpseatDialog.close();
     if (cargoDialog?.open && selectedFlight === f) {
-      renderCargoEditor(f);
+      const jumpButton = cargoEditor?.querySelector("[data-edit-jumpseat]");
+      if (jumpButton) {
+        jumpButton.classList.toggle("seat-adult", f.jumpseatOccupied);
+        jumpButton.classList.toggle("seat-empty", !f.jumpseatOccupied);
+        const jumpLabel = jumpButton.parentElement?.querySelector("small");
+        if (jumpLabel) jumpLabel.textContent = f.jumpseatName || (f.jumpseatOccupied ? "Occupied (name needed)" : "Jump Seat");
+      }
       renderCargoWeightsSummary(f);
       const restoreScroll = () => { if (cargoScroll && cargoDialog.open) cargoScroll.scrollTop = cargoScrollTop; };
       restoreScroll();

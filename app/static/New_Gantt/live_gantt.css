@@ -1848,7 +1848,7 @@ body[data-theme="dark"] .wb-inline-status.is-over {
 #cargoDialog .flight-edit-shell {
   height: 100%;
   box-sizing: border-box;
-  overflow-y: auto;
+  overflow-y: scroll;
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
