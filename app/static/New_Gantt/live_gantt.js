@@ -4017,6 +4017,7 @@
           <div class="card-title">Times</div>
           <div class="kv"><span>STD/STA</span><strong>${fmtTime(f.std_sched_nz)} / ${fmtTime(f.sta_sched_nz)}</strong></div>
           <div class="kv"><span>ETD/ETA</span><strong>${fmtTime(f.std_nz)} / ${fmtTime(f.sta_nz)}</strong></div>
+          ${f.dep_actual_nz || f.arr_actual_nz ? `<div class="kv"><span>ATD/ATA</span><strong>${fmtTime(f.dep_actual_nz)} / ${fmtTime(f.arr_actual_nz)}</strong></div>` : ""}
           <div class="card-sub" style="margin-top:8px;">Delays</div>
           <div class="delay-detail-list">${delayRowsHtml}</div>
         </div>
