@@ -827,8 +827,8 @@ def ops_kmh_calendar():
 @ui_bp.route("/sync/runs/")
 def sync_runs_page():
     runs = SyncRun.query.order_by(SyncRun.id.desc()).limit(50).all()
-    ok_count = sum(1 for r in runs if r.ok)
-    fail_count = sum(1 for r in runs if r.ok is False)
+    ok_count = sum(1 for r in runs if r.finished_at and r.ok)
+    fail_count = sum(1 for r in runs if r.finished_at and r.ok is False)
     warn_count = sum(1 for r in runs if (r.warnings or 0) > 0)
     summary = {
         "total": len(runs),

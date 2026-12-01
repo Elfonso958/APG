@@ -227,6 +227,7 @@ def create_app():
                 if not _run_lock.acquire(blocking=False):
                     logging.info("Auto job skipped: previous run still in progress.")
                     return
+                run = None
                 try:
                     from .models import AppConfig, SyncRun, SyncFlightLog
                     from . import db as _db
@@ -244,42 +245,13 @@ def create_app():
                     _db.session.add(run); _db.session.commit()
 
                     create_ahead_hours = min(max(int(cfg.apg_create_ahead_hours or 48), 1), 336)
+                    from .sync_reporting import record_flight, record_window
                     res = run_sync_once_return_summary(
                         future_hours_override=create_ahead_hours,
+                        event_callback=lambda ev: record_flight(run.id, ev),
+                        window_callback=lambda *window: record_window(run.id, *window),
                     ) or {}
                     outcome = _normalise_sync_result(res)
-
-                    for ev in (res.get("flights") or []):
-                        row = SyncFlightLog(
-                            sync_run_id=run.id,
-                            envision_flight_id=str(ev.get("envision_flight_id") or ""),
-                            flight_no=ev.get("flight_no"),
-                            adep=ev.get("adep"),
-                            ades=ev.get("ades"),
-                            eobt=ev.get("eobt"),
-                            reg=ev.get("reg"),
-                            aircraft_id=ev.get("aircraft_id"),
-
-                            # PIC
-                            pic_name=ev.get("pic_name"),
-                            pic_empno=ev.get("pic_empno"),
-                            apg_pic_id=ev.get("apg_pic_id"),
-
-                            # FO
-                            fo_name=ev.get("fo_name"),
-                            fo_empno=ev.get("fo_empno"),
-                            apg_fo_id=ev.get("apg_fo_id"),
-
-                            # CC
-                            cc_names=ev.get("cc_names"),
-                            cc_empnos=ev.get("cc_empnos"),
-                            apg_cc_ids=ev.get("apg_cc_ids"),
-
-                            result=ev.get("result"),
-                            reason=ev.get("reason"),
-                            warnings=ev.get("warnings"),
-                        )
-                        _db.session.add(row)
 
                     run.finished_at = datetime.utcnow()
                     run.ok = outcome["ok"]
@@ -298,8 +270,19 @@ def create_app():
                     cfg.last_auto_finished = datetime.utcnow()
                     _db.session.add(cfg); _db.session.commit()
 
-                except Exception:
+                except Exception as exc:
                     logging.exception("Auto job failed")
+                    if run is not None:
+                        try:
+                            _db.session.rollback()
+                            run = _db.session.get(SyncRun, run.id)
+                            run.finished_at = datetime.utcnow()
+                            run.ok = False
+                            run.error = str(exc) or type(exc).__name__
+                            run.log_tail = ((run.log_tail or "") + "\nScheduler error: " + run.error)[-12000:]
+                            _db.session.commit()
+                        except Exception:
+                            logging.exception("Could not record auto sync failure")
                 finally:
                     _run_lock.release()
 

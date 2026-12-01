@@ -56,7 +56,11 @@
       </thead>
       <tbody>
         {% for r in runs %}
-        {% if r.ok is none %}
+        {% if not r.finished_at %}
+          {% set status = "UNFINISHED" %}
+          {% set status_class = "warn" %}
+          {% set dot_class = "dot-warn" %}
+        {% elif r.ok is none %}
           {% set status = "UNKNOWN" %}
           {% set status_class = "warn" %}
           {% set dot_class = "dot-warn" %}
@@ -94,9 +98,9 @@
           </td>
           <td>
             <div class="counts-line">
-              <span class="badge ok">Created {{ r.created or 0 }}</span>
-              <span class="badge">Skipped {{ r.skipped or 0 }}</span>
-              <span class="badge warn">Warnings {{ r.warnings or 0 }}</span>
+              <span class="badge ok">Created/updated {{ r.created if r.created is not none else "?" }}</span>
+              <span class="badge">Skipped {{ r.skipped if r.skipped is not none else "?" }}</span>
+              <span class="badge warn">Warnings {{ r.warnings if r.warnings is not none else "?" }}</span>
             </div>
           </td>
           <td>

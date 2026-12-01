@@ -126,7 +126,9 @@
   <div class="card stat-card">
     <div class="stat-label">Run status</div>
     <div class="stat-value">
-      {% if r.ok is none %}
+      {% if not r.finished_at %}
+        <span class="status-pill warn"><span class="status-dot dot-warn"></span>UNFINISHED</span>
+      {% elif r.ok is none %}
         <span class="status-pill warn"><span class="status-dot dot-warn"></span>UNKNOWN</span>
       {% elif r.ok %}
         <span class="status-pill ok"><span class="status-dot dot-ok"></span>OK</span>
@@ -136,7 +138,7 @@
     </div>
   </div>
   <div class="card stat-card">
-    <div class="stat-label">Flights touched</div>
+    <div class="stat-label">Flight outcomes recorded</div>
     <div class="stat-value">{{ flights|length }}</div>
     <div class="stat-subline">
       {{ ns.created }} created, {{ ns.updated }} updated, {{ ns.skipped }} skipped{% if ns.failed %}, {{ ns.failed }} failed{% endif %}
@@ -149,10 +151,16 @@
   </div>
   <div class="card stat-card">
     <div class="stat-label">Warnings</div>
-    <div class="stat-value {{ 'text-warn' if (r.warnings or 0) else '' }}">{{ r.warnings or 0 }}</div>
+    <div class="stat-value {{ 'text-warn' if (r.warnings or 0) else '' }}">{{ r.warnings if r.warnings is not none else "?" }}</div>
     <div class="stat-subline">{{ fmt_dt(r.started_at) }} -> {{ fmt_dt(r.finished_at) }}</div>
   </div>
 </div>
+
+{% if not r.finished_at %}
+<div class="card mb-3"><div class="card-body"><strong>Run has not recorded completion.</strong> It may still be running, or it may have been interrupted by a restart. The results below are only those recorded before the last checkpoint; missing results do not mean no flights were changed.</div></div>
+{% elif r.error %}
+<div class="card mb-3"><div class="card-body"><strong>Failure:</strong> {{ r.error }}</div></div>
+{% endif %}
 
 <div class="card mb-3">
   <div class="card-header">
@@ -235,7 +243,7 @@
         </div>
       </section>
     {% else %}
-      <div class="empty-state">No flight rows were recorded for this run.</div>
+      <div class="empty-state">No flight outcomes were recorded. The run may have stopped before the first flight was recorded; APG changes cannot be inferred from this empty list.</div>
     {% endfor %}
   </div>
 </div>
@@ -245,7 +253,7 @@
     <div class="card-title">Log Tail</div>
   </div>
   <div class="card-body">
-    <pre class="log-tail">{{ r.log_tail }}</pre>
+    <pre class="log-tail">{{ r.log_tail or "No log was recorded for this run. Historical details cannot be recovered from this page." }}</pre>
   </div>
 </div>
 

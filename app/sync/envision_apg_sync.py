@@ -38,6 +38,9 @@ except Exception:
 LOCAL_TZ = ZoneInfo(os.getenv("LOCAL_TZ", "Pacific/Auckland"))
 
 SYNC_EVENTS: list[dict] = []
+from contextvars import ContextVar
+_SYNC_EVENT_CALLBACK = ContextVar("sync_event_callback", default=None)
+_SYNC_EVENT_LIST = ContextVar("sync_event_list", default=None)
 
 load_dotenv()
 
@@ -1643,7 +1646,11 @@ def _emit_flight_event(**kw):
         reason=kw.get("reason"),
         warnings=kw.get("warnings"),
     )
-    SYNC_EVENTS.append(rec)
+    events = _SYNC_EVENT_LIST.get()
+    (events if events is not None else SYNC_EVENTS).append(rec)
+    callback = _SYNC_EVENT_CALLBACK.get()
+    if callback:
+        callback(rec)
 
 
 
@@ -2760,11 +2767,18 @@ def main(
                         warnings=str(ex)[:400],
                     )
 
+            if not del_id:
+                _emit_flight_event(envision_flight_id=f.get("id"), flight_no=normalize_flight_no(f.get("flightNumberDescription")), adep=to_icao(f.get("departurePlaceDescription")), ades=to_icao(f.get("arrivalPlaceDescription")), eobt=effective_eobt, reg=reg_raw, result="skipped", reason="No matching APG aircraft for registration; no plan created or updated", warnings=None)
             skipped += 1
             continue
 
         payload = envision_to_apg_plan(f, aircraft_id=aircraft_id, pic_name=pic_name)
         if not payload:
+            missing = []
+            if not to_icao(f.get("departurePlaceDescription")): missing.append("departure airport")
+            if not to_icao(f.get("arrivalPlaceDescription")): missing.append("arrival airport")
+            if not effective_eobt: missing.append("departure time")
+            _emit_flight_event(envision_flight_id=f.get("id"), flight_no=normalize_flight_no(f.get("flightNumberDescription")), adep=to_icao(f.get("departurePlaceDescription")), ades=to_icao(f.get("arrivalPlaceDescription")), eobt=effective_eobt, reg=(f.get("flightRegistrationDescription") or "").strip().upper(), aircraft_id=aircraft_id, result="skipped", reason="Missing or unrecognised " + (", ".join(missing) or "required flight details") + "; no plan created or updated", warnings=None)
             skipped += 1
             continue
 
@@ -3449,13 +3463,14 @@ def run_sync_once_return_summary(
     date_from_utc: Optional[Union[str, datetime]] = None,
     date_to_utc: Optional[Union[str, datetime]] = None,
     future_hours_override: Optional[int] = None,
+    event_callback=None,
+    window_callback=None,
 ) -> dict:
     """
     Calls main() and returns a simple summary dict for the GUI/history.
     Accepts optional UTC overrides (ISO string or datetime) for the window.
     """
-    global SYNC_EVENTS
-    SYNC_EVENTS = []
+    events = []
     logging.info(f"Manual override received: from={date_from_utc} to={date_to_utc}")
 
     # Compute the same window main() will use, for metadata in error cases
@@ -3478,6 +3493,10 @@ def run_sync_once_return_summary(
     except Exception:
         window_from_local = window_to_local = window_from_utc = window_to_utc = None
 
+    if window_callback:
+        window_callback(window_from_local, window_to_local, window_from_utc, window_to_utc)
+    callback_token = _SYNC_EVENT_CALLBACK.set(event_callback)
+    events_token = _SYNC_EVENT_LIST.set(events)
     created = skipped = warnings_total = None
     try:
         import io, re
@@ -3499,7 +3518,7 @@ def run_sync_once_return_summary(
         if isinstance(summary, dict):
             summary["ok"] = True
             summary["log_tail"] = text[-4000:]
-            summary["flights"] = SYNC_EVENTS
+            summary["flights"] = events
             return summary
 
         # Fallback: parse counts from log
@@ -3512,7 +3531,7 @@ def run_sync_once_return_summary(
             "skipped": skipped,
             "warnings": warnings_total,
             "log_tail": text[-4000:],
-            "flights": SYNC_EVENTS,
+            "flights": events,
             "window_from_local": window_from_local,
             "window_to_local": window_to_local,
             "window_from_utc": window_from_utc,
@@ -3520,16 +3539,22 @@ def run_sync_once_return_summary(
         }
 
     except Exception as e:
+        import traceback
+        error_trace = traceback.format_exc()
         logging.exception("run_sync_once_return_summary failed")
         return {
             "ok": False,
             "error": str(e),
-            "flights": SYNC_EVENTS,
+            "log_tail": (buf.getvalue() if "buf" in locals() else "")[-12000:] + "\n" + error_trace[-8000:],
+            "flights": events,
             "window_from_local": window_from_local,
             "window_to_local": window_to_local,
             "window_from_utc": window_from_utc,
             "window_to_utc": window_to_utc,
         }
+    finally:
+        _SYNC_EVENT_CALLBACK.reset(callback_token)
+        _SYNC_EVENT_LIST.reset(events_token)
 
 # ---------------------------
 # APG: plan get + pax update

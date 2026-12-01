@@ -1641,9 +1641,12 @@ def api_sync_run_once():
 
     # --- Call the core sync with protection so we ALWAYS save a row ---
     try:
+        from .sync_reporting import record_flight, record_window
         res = run_sync_once_return_summary(
             date_from_utc=date_from_utc,
             date_to_utc=date_to_utc,
+            event_callback=lambda ev: record_flight(run.id, ev),
+            window_callback=lambda *window: record_window(run.id, *window),
         ) or {}
     except Exception as e:
         logger.exception("Manual sync run crashed")
@@ -1669,40 +1672,6 @@ def api_sync_run_once():
         return jsonify({"id": run.id, "ok": False, "error": msg}), 500
 
     logger.info("Manual sync summary: %r", res)
-
-    # ---------- NEW: persist per-flight logs ----------
-    flights = res.get("flights") or []   # or whatever key you used in the summary
-    for f in flights:
-        row = SyncFlightLog(
-            sync_run_id=run.id,
-            envision_flight_id=str(f.get("envision_flight_id") or ""),
-            flight_no=f.get("flight_no"),
-            adep=f.get("adep"),
-            ades=f.get("ades"),
-            eobt=f.get("eobt"),          # this is already a datetime in your log tail
-            reg=f.get("reg"),
-            aircraft_id=f.get("aircraft_id"),
-            pic_name=f.get("pic_name"),
-            pic_empno=f.get("pic_empno"),
-            apg_pic_id=f.get("apg_pic_id"),
-
-            # FO
-            fo_name=f.get("fo_name"),
-            fo_empno=f.get("fo_empno"),
-            apg_fo_id=f.get("apg_fo_id"),
-
-            # Cabin crew
-            cc_names=f.get("cc_names"),
-            cc_empnos=f.get("cc_empnos"),
-            apg_cc_ids=f.get("apg_cc_ids"),
-
-            result=f.get("result"),
-            reason=f.get("reason"),
-            warnings=f.get("warnings"),
-        )
-        db.session.add(row)
-    # do NOT commit yet – we’ll commit once after updating the SyncRun below
-    # --------------------------------------------------
 
     # --- Normalise counters and text fields ---
     outcome = _normalise_sync_result(res)
