@@ -342,6 +342,7 @@
       row.right_freight_kg = Number(saved.right_freight_kg || 0);
     });
     f.jumpseatOccupied = Boolean(data.jumpseat_occupied);
+    f.jumpseatStateSet = data.jumpseat_name != null || f.jumpseatOccupied;
     f.jumpseatName = data.jumpseat_name || "";
     f.jumpseatPassenger = data.jumpseat_passenger || null;
     f.jumpseatWeightKg = Number(data.jumpseat_weight_kg ?? 86);
@@ -3071,9 +3072,23 @@
     loads.forEach((load, key) => {
       if (key.startsWith("passenger ") || /^row\s+\d+$/.test(key)) load.mass = 0;
     });
+    let selectedSeat = "";
+    if (f?.jumpseatStateSet) {
+      const jumpLoad = loads.get("jumpseat");
+      if (!jumpLoad || !Number.isFinite(jumpLoad.arm)) return { available: false, reason: "APG jumpseat station arm is unavailable; confirm trim in APG." };
+      jumpLoad.mass = f.jumpseatOccupied ? Math.max(0, Number(f.jumpseatWeightKg ?? 86)) : 0;
+      if (f.jumpseatOccupied && f.jumpseatPassenger) {
+        const keys = ["BookingReferenceID", "NamePrefix", "GivenName", "Surname", "DateOfBirth"];
+        const matches = (f.pax_list || []).filter((p) => keys.every((k) => !f.jumpseatPassenger[k] || String(p[k] || "").trim().toUpperCase() === f.jumpseatPassenger[k]));
+        if (matches.length !== 1) return { available: false, reason: "Jumpseat passenger cannot be uniquely matched; confirm trim in APG." };
+        selectedSeat = normalizeSeatCode(matches[0].Seat || matches[0].SeatNumber || matches[0].SeatNo || "");
+        if (selectedSeat && (f.pax_list || []).filter((p) => normalizeSeatCode(p.Seat || p.SeatNumber || p.SeatNo || "") === selectedSeat).length > 1) return { available: false, reason: "A cabin seat has multiple passenger loads; confirm trim in APG." };
+        if (selectedSeat && (f.pax_list || []).some((p) => ["INF", "IN", "INFANT"].includes(String(p.PassengerType || p.passengerType || "").toUpperCase()) && !normalizeSeatCode(p.Seat || p.SeatNumber || p.SeatNo || ""))) return { available: false, reason: "An infant may share a passenger load; confirm trim in APG." };
+      }
+    }
     Object.entries(f?.apg_passenger_seat_loads || {}).forEach(([rawSeat, rawMass]) => {
       const seat = normalizeSeatCode(rawSeat);
-      const passengerMass = Math.max(0, Number(rawMass || 0));
+      const passengerMass = seat === selectedSeat ? 0 : Math.max(0, Number(rawMass || 0));
       if (!seat || passengerMass <= 0) return;
       const individualLoad = loads.get(`passenger ${seat.toLowerCase()}`);
       if (individualLoad) {
@@ -5511,6 +5526,7 @@
     f.jumpseatName = data.jumpseat_name || "";
     f.jumpseatPassenger = data.jumpseat_passenger || null;
     f.jumpseatOccupied = Boolean(data.jumpseat_occupied);
+    f.jumpseatStateSet = data.jumpseat_name != null || f.jumpseatOccupied;
     f.jumpseatWeightKg = Number(data.jumpseat_weight_kg ?? 86);
     f.cargoAllocationRevision = Number(data.revision || 0);
     const cargoScroll = cargoDialog?.open ? cargoDialog.querySelector(".flight-edit-shell") : null;
