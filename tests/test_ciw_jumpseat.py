@@ -50,6 +50,7 @@ class JumpseatTests(unittest.TestCase):
         self.assertIn('Jane Smith', html)
         self.assertIn('Manual', html)
         self.assertIn('JS', html)
+        self.assertNotIn('Jump seats</td>', html)
 
     @patch('app.routes.fetch_envision_crew_for_apg', return_value=[])
     @patch('app.routes.fetch_dcs_for_flight')

@@ -5513,12 +5513,19 @@
     f.jumpseatOccupied = Boolean(data.jumpseat_occupied);
     f.jumpseatWeightKg = Number(data.jumpseat_weight_kg ?? 86);
     f.cargoAllocationRevision = Number(data.revision || 0);
+    const cargoScroll = cargoDialog?.open ? cargoDialog.querySelector(".flight-edit-shell") : null;
+    const cargoScrollTop = cargoScroll?.scrollTop || 0;
     jumpseatDialog.close();
-    if (cargoDialog?.open && selectedFlight === f) { renderCargoEditor(f); renderCargoWeightsSummary(f); }
+    if (cargoDialog?.open && selectedFlight === f) {
+      renderCargoEditor(f);
+      renderCargoWeightsSummary(f);
+      const restoreScroll = () => { if (cargoScroll && cargoDialog.open) cargoScroll.scrollTop = cargoScrollTop; };
+      restoreScroll();
+      requestAnimationFrame(restoreScroll);
+    }
     if (seatmapDialog?.open) await openSeatmap(f);
   }
-  document.getElementById("jumpseatPassengerForm")?.addEventListener("submit", async (event) => {
-    event.preventDefault();
+  async function submitJumpseatPassenger() {
     const name = jumpseatNameInput.value.trim();
     if (!name) { jumpseatNameInput.reportValidity(); return; }
     if (jumpseatPassengerSelect.value !== "manual") {
@@ -5528,7 +5535,14 @@
       const matches = jumpseatFlight.pax_list.filter((p) => keys.every((k) => !String(chosen[k] || "").trim() || String(p[k] || "").trim().toUpperCase() === String(chosen[k]).trim().toUpperCase()));
       if (matches.length !== 1) { jumpseatStatus.textContent = "This passenger cannot be uniquely identified. Update the Zenith passenger details first."; return; }
     }
+    const saveButton = document.getElementById("jumpseatPassengerSave");
+    saveButton.disabled = true;
     try { await saveJumpseatPassenger(name); } catch (err) { jumpseatStatus.textContent = err.message || String(err); }
+    finally { saveButton.disabled = false; }
+  }
+  document.getElementById("jumpseatPassengerSave")?.addEventListener("click", submitJumpseatPassenger);
+  jumpseatNameInput?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); document.getElementById("jumpseatPassengerSave")?.click(); }
   });
   document.getElementById("jumpseatPassengerCancel")?.addEventListener("click", () => jumpseatDialog.close());
   document.getElementById("jumpseatPassengerRemove")?.addEventListener("click", async () => {

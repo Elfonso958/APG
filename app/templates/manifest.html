@@ -400,8 +400,7 @@
       female=0,
       pax_weight_kg=0.0,
       bag_pcs=0,
-      bag_weight_kg=0.0,
-      jump_seats=0
+      bag_weight_kg=0.0
     ) %}
 
     {% for p in passengers %}
@@ -427,9 +426,6 @@
       {% set ns.pax_weight_kg = ns.pax_weight_kg + (p.pax_weight_kg or 0) %}
       {% set ns.bag_pcs       = ns.bag_pcs       + (p.bags_pcs     or 0) %}
       {% set ns.bag_weight_kg = ns.bag_weight_kg + (p.bags_kg      or 0) %}
-      {% if p.is_jump_seat %}
-          {% set ns.jump_seats = ns.jump_seats + 1 %}
-      {% endif %}
     {% endfor %}
 
     {% set total_weight_kg = ns.pax_weight_kg + ns.bag_weight_kg %}
@@ -510,10 +506,6 @@
           <tr>
             <td class="totals-label">Carried passenger count</td>
             <td class="numeric totals-value">{{ ns.total }}</td>
-          </tr>
-          <tr>
-            <td class="totals-label">Jump seats</td>
-            <td class="numeric totals-value">{{ ns.jump_seats }}</td>
           </tr>
           <tr>
             <td class="totals-label">Carried passenger weight</td>
