@@ -5480,9 +5480,9 @@ def _build_manifest_html_and_ctx(
             return "F"
         return ""
 
-    def _build_manifest_passenger(r: dict, origin_code: str, dest_code: str) -> dict | None:
+    def _build_manifest_passenger(r: dict, origin_code: str, dest_code: str, *, include_selected_jumpseat: bool = False) -> dict | None:
         status = _manifest_passenger_status(r)
-        if not _is_manifest_carried_passenger(r):
+        if not include_selected_jumpseat and not _is_manifest_carried_passenger(r):
             return None
 
         dob, dob_fmt = _parse_dcs_dob(r.get("DateOfBirth"))
@@ -5742,14 +5742,17 @@ def _build_manifest_html_and_ctx(
             matches = matching_indexes(raw_passengers, identity)
             if len(matches) != 1:
                 raise ValueError("The selected jumpseat passenger could not be uniquely found in the manifest.")
-            selected = _build_manifest_passenger(raw_passengers[matches[0]], dep, ades)
-            if not selected:
-                raise ValueError("The selected jumpseat passenger is not included in this manifest status filter.")
-            if selected:
-                selected_matches = [p for p in passengers if str(p.get("name") or "").strip().upper() == selected["name"].strip().upper() and str(p.get("pnr") or "").strip().upper() == str(selected.get("pnr") or "").strip().upper()]
-                if len(selected_matches) != 1:
-                    raise ValueError("The selected jumpseat passenger could not be uniquely matched in the manifest.")
+            raw_selected = raw_passengers[matches[0]]
+            selected = _build_manifest_passenger(raw_selected, dep, ades, include_selected_jumpseat=True)
+            selected_matches = [p for p in passengers if str(p.get("name") or "").strip().upper() == selected["name"].strip().upper() and str(p.get("pnr") or "").strip().upper() == str(selected.get("pnr") or "").strip().upper()]
+            if len(selected_matches) > 1:
+                raise ValueError("The selected jumpseat passenger could not be uniquely matched in the manifest.")
+            if selected_matches:
                 selected_matches[0]["is_jump_seat"] = True
+            else:
+                selected["is_jump_seat"] = True
+                selected["jumpseat_outside_filter"] = True
+                passengers.append(selected)
         else:
             if any(" ".join(str(p.get("name") or "").upper().split()) == " ".join(jump_row.jumpseat_name.upper().split()) for p in passengers):
                 raise ValueError("This passenger is already on the manifest. Select them from the passenger list instead.")
@@ -5791,7 +5794,7 @@ def _build_manifest_html_and_ctx(
         # this date is what we'll use for the filename (local date)
         "date": flight_date_fmt or date_str,
         "reg": reg,
-        "manifest_basis": "Checked-in passengers only" if status_mode == "checked_in" else "Boarded/flown passengers only",
+        "manifest_basis": ("Checked-in passengers" if status_mode == "checked_in" else "Boarded/flown passengers") + (" plus selected jumpseat passenger" if any(p.get("jumpseat_outside_filter") for p in passengers) else " only"),
     }
 
     # 4) Crew (optional)

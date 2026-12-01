@@ -440,7 +440,7 @@
     <h2>Passenger List</h2>
 
     <div class="section-subnote">
-      Manifest figures include boarded and flown passengers only. Checked-in or booked passengers are excluded from counts, weights and baggage totals.
+      {{ flight.manifest_basis }}.{% if passengers|selectattr('jumpseat_outside_filter', 'defined')|list %} The selected jumpseat passenger is included regardless of status; their Zenith status is shown alongside their name.{% endif %}
     </div>
 
     <table class="manifest pax-table">
@@ -460,7 +460,7 @@
       <tbody>
         {% for p in passengers %}
         <tr>
-          <td class="pax-name">{{ p.name }}</td>
+          <td class="pax-name">{{ p.name }}{% if p.jumpseat_outside_filter %} <small>(Jumpseat: {{ p.status or "status unknown" }})</small>{% endif %}</td>
           <td class="text-center">{{ p.origin or flight.dep }}</td>
           <td class="text-center">{{ p.dest or flight.ades }}</td>
           <td class="text-center">

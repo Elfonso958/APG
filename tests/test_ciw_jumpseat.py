@@ -71,6 +71,20 @@ class JumpseatTests(unittest.TestCase):
         self.assertEqual(matching_indexes([p, dict(p)], identity), [0, 1])
         self.assertEqual(matching_indexes([{'GivenName': 'Jane', 'Surname': 'Jones'}], identity), [])
 
+    @patch('app.routes.fetch_envision_crew_for_apg', return_value=[])
+    @patch('app.routes.fetch_dcs_for_flight')
+    def test_selected_checked_in_jumpseat_in_boarded_manifest(self, fetch, crew):
+        pax = {'GivenName': 'Jane', 'Surname': 'Smith', 'BookingReferenceID': 'ABC123', 'Seat': '2A', 'Status': 'CHECKED_IN', 'PassengerType': 'AD'}
+        fetch.return_value = {'Flights': [{'Origin': 'WLG', 'Destination': 'CHT', 'Passengers': [pax]}]}
+        self.client.put('/api/dcs/cargo-allocation/123/jumpseat', json={'name': 'Jane Smith', 'passenger': pax, 'expected_revision': 0})
+        response = self.client.post('/api/dcs/manifest_preview', json={'dep': 'WLG', 'ades': 'CHT', 'date': '2026-12-01', 'designator': '3C', 'number': '1', 'envision_flight_id': 123, 'pax_list': [pax]})
+        self.assertEqual(response.status_code, 200)
+        html = response.get_json()['html']
+        self.assertEqual(html.count('Jane Smith'), 1)
+        self.assertIn('2A (JS)', html)
+        self.assertIn('CHECKED_IN', html)
+        self.assertIn('plus selected jumpseat passenger', html)
+
     @patch('app.routes.update_apg_plan_from_dcs_row', return_value={})
     @patch('app.routes.apg_login', return_value={'authorization': 'token'})
     def test_selected_passenger_excluded_from_apg_seat_load(self, login, update):
