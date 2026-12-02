@@ -4249,7 +4249,7 @@
 
     const bar = document.createElement("div");
     bar.className = "bar flight-main-bar";
-    if (!getApgPlanId(f.apg_plan_id) && !isCancelled) bar.classList.add("apg-missing");
+    if (!f.apg_presence_pending && !getApgPlanId(f.apg_plan_id) && !isCancelled) bar.classList.add("apg-missing");
     if (isSelected) bar.classList.add("selected");
     bar.style.left = `${barLeft - groupLeft}px`;
     bar.style.width = `${barWidth}px`;
@@ -4538,7 +4538,7 @@
     const visibleFlights = getVisibleFlights();
     statFlights.textContent = String(visibleFlights.length);
     statPax.textContent = String(visibleFlights.reduce((n, f) => n + Number(f.pax_count || 0), 0));
-    statNoApg.textContent = String(visibleFlights.reduce((n, f) => n + (getApgPlanId(f.apg_plan_id) ? 0 : 1), 0));
+    statNoApg.textContent = visibleFlights.some((f) => f.apg_presence_pending) ? "?" : String(visibleFlights.reduce((n, f) => n + (getApgPlanId(f.apg_plan_id) ? 0 : 1), 0));
     statBags.textContent = String(Math.round(visibleFlights.reduce((n, f) => n + Number(f.bags_kg || 0), 0)));
   }
 
@@ -4911,6 +4911,7 @@
     }
   }
 
+  let apgPresenceRetryTimer = null;
   async function loadData(opts = {}) {
     const showSpinner = opts.showSpinner !== false;
     const forceRefresh = opts.force === true;
@@ -4936,7 +4937,13 @@
     try {
       regDefectsCache.clear();
       const responses = await Promise.all(urls.map((u) => fetch(u, { headers: { Accept: "application/json" } })));
-      const payloads = await Promise.all(responses.map((resp) => resp.json()));
+      const payloads = await Promise.all(responses.map(async (resp) => {
+        const contentType = resp.headers.get("content-type") || "";
+        if (!contentType.includes("application/json")) {
+          throw new Error(resp.status === 504 ? "The flight board request timed out (HTTP 504). Please try again." : `Flight board request failed (HTTP ${resp.status}).`);
+        }
+        return resp.json();
+      }));
       const failedIndex = responses.findIndex((resp, index) => !resp.ok || payloads[index]?.ok === false);
       const mergedRows = payloads.flatMap((data) => data.results || data.rows || data.data || []);
       const seenFlightIds = new Set();
@@ -4968,6 +4975,10 @@
       buildAxis();
       if (failedIndex >= 0) {
         showMessage(payloads[failedIndex]?.error || `Request failed (${responses[failedIndex].status})`, true);
+      } else if (payloads.some((data) => data.apg_presence_pending)) {
+        showMessage("Flights loaded. APG plan links are still loading.", false);
+        clearTimeout(apgPresenceRetryTimer);
+        apgPresenceRetryTimer = setTimeout(() => loadData({ showSpinner: false, background: true }), 15000);
       } else if (!flights.length) {
         showMessage(isBriefingView ? `No flights returned for this ${briefingDays}-day period.` : "No flights returned for this date.", false);
       } else {

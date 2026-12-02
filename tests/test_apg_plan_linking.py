@@ -9,6 +9,7 @@ from app.sync.envision_apg_sync import (
     _saved_closed_plan_matches_row,
     attach_apg_presence_to_rows,
     build_sync_presence_index,
+    build_existing_plan_index,
     update_envision_eta_after_apg_filing,
     apg_get_plan_list,
 )
@@ -28,6 +29,17 @@ class ApgPlanLinkingTests(unittest.TestCase):
         with patch("app.sync.envision_apg_sync.build_existing_plan_index", side_effect=RuntimeError("status failed")), patch("app.sync.envision_apg_sync.apg_get_plan_list", side_effect=RuntimeError("all failed")):
             with self.assertRaisesRegex(RuntimeError, "refusing"):
                 build_sync_presence_index("token", start, end)
+
+    def test_presence_uses_only_supported_statuses(self):
+        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        end = datetime(2026, 12, 4, tzinfo=timezone.utc)
+        with patch.dict("os.environ", {"APG_EXIST_STATUSES": "draft,planned,active,filed"}), \
+             patch("app.sync.envision_apg_sync._cached_apg_presence_plans", return_value=[]) as cached:
+            self.assertEqual(build_existing_plan_index("token", start, end), {})
+            self.assertEqual(cached.call_args.args[1], ["draft", "active"])
+        with patch.dict("os.environ", {"APG_EXIST_STATUSES": "planned,filed"}):
+            with self.assertRaises(ValueError):
+                build_existing_plan_index("token", start, end)
 
     def test_apg_plan_list_rejects_api_failure_response(self):
         response = MagicMock()

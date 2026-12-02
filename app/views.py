@@ -23,6 +23,7 @@ import html
 import time as _time
 import re
 import secrets
+import threading
 from openpyxl import load_workbook
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -75,6 +76,50 @@ _ENVISION_FLIGHT_CACHE: dict[tuple[str, str], dict] = {}
 _ENVISION_DEFECT_CACHE: dict[int, dict] = {}
 # Simple in-memory cache for Envision scheduled maintenance by registration id
 _ENVISION_MAINT_CACHE: dict[int, dict] = {}
+
+
+# APG matching may take longer than the gateway timeout. Keep it off the
+# request thread; this cache is only for display, never importer decisions.
+_GANTT_APG_CACHE = {}
+_GANTT_APG_LOCK = threading.Lock()
+
+
+def _attach_gantt_apg_async(rows, start, end, app):
+    key = (start.isoformat(), end.isoformat(), tuple(sorted(str(r.get("envision_flight_id") or "") for r in rows)))
+    now = _time.monotonic()
+    with _GANTT_APG_LOCK:
+        if len(_GANTT_APG_CACHE) >= 32 and key not in _GANTT_APG_CACHE:
+            for old_key, old_entry in list(_GANTT_APG_CACHE.items()):
+                if not old_entry["running"] and now - old_entry["attempt"] > 300:
+                    _GANTT_APG_CACHE.pop(old_key, None)
+        entry = _GANTT_APG_CACHE.setdefault(key, {"running": False, "updated": 0, "values": None, "attempt": 0})
+        values = entry["values"]
+        if not entry["running"] and now - entry["updated"] >= 60 and now - entry["attempt"] >= 15:
+            entry["running"] = True
+            entry["attempt"] = now
+            snapshot = [dict(row) for row in rows]
+
+            def refresh():
+                try:
+                    with app.app_context():
+                        attach_apg_presence_to_rows(snapshot, window_from_utc=start, window_to_utc=end)
+                    result = {str(r.get("envision_flight_id")): (r.get("apg_plan_id"), r.get("apg_has_plan"), r.get("apg_plan_status")) for r in snapshot if r.get("envision_flight_id") is not None}
+                    with _GANTT_APG_LOCK:
+                        entry["values"] = result
+                        entry["updated"] = _time.monotonic()
+                except Exception:
+                    app.logger.exception("Live board APG presence refresh failed")
+                finally:
+                    with _GANTT_APG_LOCK:
+                        entry["running"] = False
+            threading.Thread(target=refresh, daemon=True).start()
+        pending = values is None
+    for row in rows:
+        found = values.get(str(row.get("envision_flight_id"))) if values is not None else None
+        if found is not None:
+            row["apg_plan_id"], row["apg_has_plan"], row["apg_plan_status"] = found
+        row["apg_presence_pending"] = pending
+    return pending
 
 
 def clear_gantt_flight_cache() -> None:
@@ -4187,15 +4232,8 @@ def api_dcs_gantt_data():
     except Exception as e:
         current_app.logger.warning("api_dcs_gantt_data: unable to attach published charter briefs: %s", e)
 
-    # 6) APG plan presence
-    try:
-        attach_apg_presence_to_rows(
-            rows,
-            window_from_utc=start_utc,
-            window_to_utc=end_utc,
-        )
-    except Exception as e:
-        current_app.logger.warning(f"api_dcs_gantt_data: attach_apg_presence_to_rows failed: {e}")
+    # 6) APG presence refresh runs independently of the flight board request.
+    apg_presence_pending = _attach_gantt_apg_async(rows, start_utc, end_utc, current_app._get_current_object())
 
     # 7) OPTIONAL: attach delays for each Envision flight (expensive)
     include_delays = request.args.get("include_delays") == "1"
@@ -4258,6 +4296,7 @@ def api_dcs_gantt_data():
             "flight_number": r.get("flight_number"),
             "designator": r.get("designator"),
             "apg_plan_id": r.get("apg_plan_id") or "",
+            "apg_presence_pending": bool(r.get("apg_presence_pending")),
             "registration_id": r.get("registration_id"),
             "defect_count": r.get("defect_count"),
             "defect_total": r.get("defect_total"),
@@ -4288,7 +4327,7 @@ def api_dcs_gantt_data():
         }
 
     json_rows = [row_to_json(r) for r in rows]
-    return jsonify({"ok": True, "results": json_rows})
+    return jsonify({"ok": True, "results": json_rows, "apg_presence_pending": apg_presence_pending})
 
 @ui_bp.get("/api/envision/flight_delays")
 @_permission_required("live_gantt")

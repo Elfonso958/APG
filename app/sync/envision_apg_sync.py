@@ -1776,7 +1776,12 @@ def build_existing_plan_index(
     window_to_utc: datetime,
     plan_status_by_id: Optional[dict[int, str]] = None,
 ) -> dict[tuple[str, str, str, Optional[str]], Optional[int]]:
-    statuses = [s.strip() for s in os.getenv("APG_EXIST_STATUSES", "draft,planned,active,filed").split(",") if s.strip()]
+    configured = [s.strip().lower() for s in os.getenv("APG_EXIST_STATUSES", "draft,active").split(",") if s.strip()]
+    # Older installations used unsupported planned/filed filters. Those calls
+    # never returned plans; keep the valid filters and fail closed if none remain.
+    statuses = list(dict.fromkeys(s for s in configured if s in {"draft", "active", "historic"}))
+    if not statuses:
+        raise ValueError("No supported APG presence statuses configured")
     index: dict[tuple[str, str, str, Optional[str]], Optional[int]] = {}
     seen = kept = 0
 
