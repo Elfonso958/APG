@@ -1488,7 +1488,7 @@ def _apg_plan_is_filed(plan: dict) -> bool:
         return False
     status_keys = {
         "status", "planstatus", "flightplanstatus", "flightstatus",
-        "filingstatus", "state", "statusname", "statusdescription",
+        "filingstatus", "state", "stage", "statusname", "statusdescription",
     }
     values: list[str] = []
 
@@ -2258,6 +2258,21 @@ def build_creation_field19(raft: dict, passenger_count: int, crew_count: int) ->
     if passenger_count < 0 or crew_count < 1 or passenger_count + crew_count > 999:
         raise ValueError("Unable to determine a valid total POB from booked passengers and assigned crew.")
     return {"DINGHIESNUMBER": str(quantity), "DINGHIESCAPACITY": str(capacity or 0), "DINGHIESCOLOR": "YELLOW", "P": f"{passenger_count + crew_count:03d}", "R": "VE", "S": "M", "J": "LF"}
+
+
+def reconcile_field19(plan: dict, desired: dict) -> tuple[dict, list[str]]:
+    """Preserve unrelated Field 19 values while describing managed changes."""
+    existing = plan.get("field19") or {}
+    if not isinstance(existing, dict):
+        raise ValueError("APG returned an invalid Field 19 object")
+    merged = dict(existing)
+    changes = []
+    for key, value in desired.items():
+        previous = existing.get(key)
+        if str(previous if previous is not None else "") != str(value):
+            changes.append(f"{key}: {previous if previous not in (None, '') else '-'} -> {value}")
+        merged[key] = value
+    return merged, changes
 
 
 def creation_field19_for_flight(f: dict, etd: datetime, crew_count: int, all_flights: list, passenger_cache: dict) -> dict:
@@ -3162,7 +3177,7 @@ def main(
 
             _emit_flight_event(**base_evt,
                                result=event_result,
-                               reason="; ".join([t for t in [change_reason, _format_changes(prev_core, core)] if t]) or "changed",
+                               reason=reason_text or "; ".join([t for t in [change_reason, _format_changes(prev_core, core)] if t]) or "changed",
                                warnings=_json.dumps(warns) if warns else None)
             return res
 
@@ -3217,17 +3232,46 @@ def main(
                     plan_id_to_update, fid,
                 )
 
+        # Check the actual APG values on every run: booked POB and raft
+        # settings can change without changing the crew/ETD fingerprint.
+        field19_changes = []
+        field19_issue = None
+        if field19_enabled and plan_id_to_update is not None:
+            try:
+                desired = _creation_field19()
+                existing_plan = apg_plan_get(apg_bearer, int(plan_id_to_update))
+                updated_field19, field19_changes = reconcile_field19(existing_plan, desired)
+                if field19_changes and _apg_plan_is_filed(existing_plan):
+                    field19_issue = "Field 19 differs on a filed/active plan; update it through the approved flight-plan amendment process."
+                    field19_changes = []
+                elif field19_changes:
+                    payload["field19"] = updated_field19
+            except Exception as exc:
+                field19_issue = f"Field 19 not updated: {exc}"
+            if field19_issue:
+                warnings_total += 1
+                logging.warning("Flight %s: %s", fid, field19_issue)
+            elif field19_changes:
+                logging.info("Flight %s Field 19 changes: %s", fid, "; ".join(field19_changes))
+            else:
+                logging.info("Flight %s Field 19 unchanged", fid)
+
         # ---------- decide: skip / update / create ----------
         # Only skip if nothing changed *and* APG confirms the plan is visible now.
-        if visible_now and prev_fp and prev_fp == fp:
+        if visible_now and prev_fp and prev_fp == fp and not field19_changes:
             skipped += 1
             logging.info(f"Skip flight {fid} â€” plan confirmed visible in APG and no changes since last sync")
-            _emit_flight_event(**base_evt, result="skipped", reason="no changes since last sync", warnings=None)
+            _emit_flight_event(**base_evt, result="skipped", reason="no changes since last sync" + ("; Field 19 unchanged" if field19_enabled and not field19_issue else ""), warnings=field19_issue)
             continue
 
         if plan_id_to_update is not None:
             payload["id"] = int(plan_id_to_update)
-            reason_text = "; ".join([t for t in [change_reason, _format_changes(prev_core, core)] if t]) or "changed"
+            reason_parts = [t for t in [change_reason, _format_changes(prev_core, core)] if t]
+            if field19_changes:
+                reason_parts.append("Field 19: " + "; ".join(field19_changes))
+            if field19_issue:
+                reason_parts.append(field19_issue)
+            reason_text = "; ".join(reason_parts) or "changed"
             res = _push(payload, event_result="updated", reason_text=reason_text)
             if res is not None:
                 log_add = f" Changes: {reason_text}" if reason_text else ""
@@ -3237,12 +3281,14 @@ def main(
             try:
                 if field19_enabled:
                     payload["field19"] = _creation_field19()
+                    logging.info("Flight %s Field 19 on creation: %s", fid, payload["field19"])
             except Exception as exc:
                 skipped += 1
                 logging.warning("Cannot create flight %s with Field 19: %s", fid, exc)
                 _emit_flight_event(**base_evt, result="failed", reason=f"Field 19 not prepared: {exc}", warnings=None)
                 continue
-            res = _push(payload, event_result="created", reason_text=None)
+            creation_reason = "Field 19: " + "; ".join(f"{key}: {value}" for key, value in payload["field19"].items()) if field19_enabled else None
+            res = _push(payload, event_result="created", reason_text=creation_reason)
             if res is not None:
                 logging.info(f"APG plan created for flight {f.get('id')} ({payload['flight_no']})")
 

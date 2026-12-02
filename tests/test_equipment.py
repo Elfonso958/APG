@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 from app.equipment import equipment_loads, validate_config
-from app.sync.envision_apg_sync import update_apg_plan_from_dcs_row, build_creation_field19
+from app.sync.envision_apg_sync import update_apg_plan_from_dcs_row, build_creation_field19, reconcile_field19, _apg_plan_is_filed
 
 class EquipmentTests(unittest.TestCase):
     def setUp(self):
@@ -28,6 +28,21 @@ class EquipmentTests(unittest.TestCase):
         result = validate_config({"rafts": {"ZK-CIW": {"quantity": 1, "weight_kg": 15, "capacity": 12}}, "field19_enabled": True})
         self.assertTrue(result["field19_enabled"])
         self.assertEqual(result["rafts"]["ZKCIW"]["capacity"], 12)
+
+    def test_existing_field19_merge_and_changes(self):
+        existing = {"field19": {"A": "WHITE", "E": "0306", "C": "PILOT", "P": "010", "R": "U"}}
+        desired = build_creation_field19({"quantity": 2, "capacity": 56}, 21, 3)
+        merged, changes = reconcile_field19(existing, desired)
+        self.assertEqual(merged["A"], "WHITE")
+        self.assertEqual(merged["E"], "0306")
+        self.assertEqual(merged["C"], "PILOT")
+        self.assertIn("P: 010 -> 024", changes)
+        self.assertIn("R: U -> VE", changes)
+        self.assertEqual(existing["field19"]["P"], "010")
+        self.assertEqual(reconcile_field19({"field19": merged}, desired)[1], [])
+        self.assertTrue(_apg_plan_is_filed({"stage": "active"}))
+        self.assertTrue(_apg_plan_is_filed({"status": "filed"}))
+        self.assertFalse(_apg_plan_is_filed({"stage": "draft"}))
 
     def test_creation_field19_uses_total_capacity_and_booked_pob(self):
         result = build_creation_field19({"quantity": 2, "capacity": 56}, 21, 3)
