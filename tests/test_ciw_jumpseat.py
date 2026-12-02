@@ -25,6 +25,19 @@ class JumpseatTests(unittest.TestCase):
         self.assertEqual(result.status_code, 200)
         saved = self.client.get('/api/dcs/cargo-allocation/123').get_json()
         self.assertTrue(saved['jumpseat_occupied']); self.assertEqual(saved['jumpseat_weight_kg'], 92)
+    @patch('app.routes.envision_get_flight_times')
+    @patch('app.routes.envision_authenticate', return_value={'token': 'zenith'})
+    @patch('app.routes.update_apg_plan_from_dcs_row', return_value={})
+    @patch('app.routes.apg_login', return_value={'authorization': 'apg'})
+    def test_equipment_settings_flow_to_apg_from_zenith_flight(self, login, update, auth, flight):
+        settings = {'rafts': {'ZK-MCO': {'quantity': 2, 'weight_kg': 20}}, 'emk_weight_kg': 8, 'emk_threshold_minutes': 120}
+        saved = self.client.put('/api/dcs/freight-settings', json={'seat_bag_tare_kg': 7, 'jumpseat_weight_kg': 86, 'equipment': settings})
+        self.assertEqual(saved.status_code, 200)
+        flight.return_value = {'flightRegistrationDescription': 'ZK-MCO', 'departurePlaceDescription': 'CHT', 'arrivalPlaceDescription': 'WLG', 'departureEstimate': '2026-12-01T00:00:00Z', 'arrivalEstimate': '2026-12-01T02:01:00Z'}
+        response = self.client.post('/api/dcs/push_to_apg', json={'apg_plan_id': 1, 'dep': 'CHT', 'date': '2026-12-01', 'designator': '3C', 'flight_number': '1', 'envision_flight_id': 123, 'pax_list': [], 'preview_only': True})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(update.call_args.kwargs['equipment_loads'], {'Life Rafts': 40, 'EMK': 8})
+
     def test_named_jumpseat_is_persisted_and_removed_with_revision_checks(self):
         url = '/api/dcs/cargo-allocation/123/jumpseat'
         saved = self.client.put(url, json={'name': '  Jane  Smith ', 'expected_revision': 0})

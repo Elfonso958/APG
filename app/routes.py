@@ -3615,6 +3615,7 @@ def api_dcs_jumpseat(flight_id: str):
 
 @api_bp.route("/dcs/freight-settings", methods=["GET", "PUT"])
 def api_dcs_freight_settings():
+    from .equipment import read_config, validate_config
     cfg = db.session.get(AppConfig, 1)
     if cfg is None:
         cfg = AppConfig(id=1)
@@ -3633,6 +3634,12 @@ def api_dcs_freight_settings():
             return jsonify({"ok": False, "error": "Seat-bag weight must be a number"}), 400
         if value < 0 or value > 100:
             return jsonify({"ok": False, "error": "Seat-bag weight must be between 0 and 100 kg"}), 400
+        if "equipment" in data:
+            try:
+                equipment = validate_config(data["equipment"])
+            except ValueError as exc:
+                return jsonify(ok=False, error=str(exc)), 400
+            cfg.equipment_config_json = json.dumps(equipment)
         cfg.jumpseat_weight_kg = jump_weight
         cfg.seat_bag_tare_kg = value
         FlightFreightAllocation.query.update({
@@ -3642,7 +3649,7 @@ def api_dcs_freight_settings():
         })
         db.session.add(cfg)
         db.session.commit()
-    return jsonify({"ok": True, "seat_bag_tare_kg": float(cfg.seat_bag_tare_kg if cfg.seat_bag_tare_kg is not None else 7.0), "jumpseat_weight_kg": float(cfg.jumpseat_weight_kg if cfg.jumpseat_weight_kg is not None else 86.0)})
+    return jsonify({"ok": True, "seat_bag_tare_kg": float(cfg.seat_bag_tare_kg if cfg.seat_bag_tare_kg is not None else 7.0), "jumpseat_weight_kg": float(cfg.jumpseat_weight_kg if cfg.jumpseat_weight_kg is not None else 86.0), "equipment": read_config(cfg.equipment_config_json)})
 
 @api_bp.post("/dcs/push_to_apg")
 def api_dcs_push_to_apg():
@@ -3786,6 +3793,19 @@ def api_dcs_push_to_apg():
         current_app.logger.exception("APG login failed in api_dcs_push_to_apg")
         return jsonify({"ok": False, "error": f"APG login failed: {e}"}), 502
 
+    from .equipment import read_config, equipment_loads
+    equipment_config = read_config((db.session.get(AppConfig, 1) or AppConfig()).equipment_config_json)
+    equipment = {}
+    if equipment_config.get("rafts") or equipment_config.get("emk_weight_kg") is not None:
+        if envision_flight_id is None:
+            return jsonify(ok=False, error="A Zenith flight is required to calculate automatic equipment loads."), 400
+        try:
+            flight = envision_get_flight_times(envision_authenticate()["token"], envision_flight_id)
+            equipment = equipment_loads(equipment_config, flight)
+        except Exception as exc:
+            logger.exception("Unable to calculate automatic equipment loads")
+            return jsonify(ok=False, error=f"Unable to calculate automatic equipment loads: {exc}"), 502
+
     # 2) Update APG plan from this *stub* DCS flight (MASS LOGIC UNCHANGED)
     try:
         result = update_apg_plan_from_dcs_row(
@@ -3797,6 +3817,7 @@ def api_dcs_push_to_apg():
             cargo_mass_kg=cargo_mass_kg,
             seat_freight_loads=seat_freight_loads,
             passenger_weights=charter_passenger_weights,
+            equipment_loads=equipment,
             jumpseat_load=(float((db.session.get(AppConfig, 1) or AppConfig()).jumpseat_weight_kg or 86) if cargo_row.jumpseat_occupied else 0.0) if cargo_row is not None and (cargo_row.jumpseat_name is not None or cargo_row.jumpseat_occupied) else None,
             preview_only=preview_only,
         )

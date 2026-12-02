@@ -3842,6 +3842,7 @@ def update_apg_plan_from_dcs_row(
     seat_freight_loads: list[dict] | None = None,
     passenger_weights: dict[str, float] | None = None,
     jumpseat_load: float | None = None,
+    equipment_loads: dict[str, float] | None = None,
     preview_only: bool = False,
 ) -> dict:
     """
@@ -4023,6 +4024,18 @@ def update_apg_plan_from_dcs_row(
                 missing,
                 cargo_labels_seen,
             )
+
+    # Equipment uses its own APG stations, separate from cargo holds.
+    for label, mass in (equipment_loads or {}).items():
+        matches = [st for st in loading if str(st.get("label") or "").strip().casefold() == label.casefold()]
+        if not matches and not mass:
+            continue
+        if len(matches) != 1:
+            raise ValueError(f"APG plan must contain exactly one {label} station for the automatic load")
+        matches[0]["items"] = []
+        load = matches[0].setdefault("customLoad", {})
+        load.update(mass=float(mass), pob_count=0)
+        load.setdefault("volume", 0)
 
     # --- 4) Build the minimal plan/edit payload ---
     edit_payload: Dict[str, Any] = {

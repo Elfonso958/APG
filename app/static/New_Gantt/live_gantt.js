@@ -140,6 +140,10 @@
   const freightSettingsDialog = document.getElementById("freightSettingsDialog");
   const seatBagTareKg = document.getElementById("seatBagTareKg");
   const jumpseatWeightKg = document.getElementById("jumpseatWeightKg");
+  const raftSettingsRows = document.getElementById("raftSettingsRows");
+  const emkWeightKg = document.getElementById("emkWeightKg");
+  const emkThresholdMinutes = document.getElementById("emkThresholdMinutes");
+  let equipmentSettings = {};
   const cargoAdminSettingsBtn = document.getElementById("cargoAdminSettingsBtn");
   const saveFreightSettings = document.getElementById("saveFreightSettings");
   const seatBagWeightDialog = document.getElementById("seatBagWeightDialog");
@@ -2355,6 +2359,22 @@
     return 86;
   }
 
+  function automaticEquipmentLoads(f) {
+    const config = equipmentSettings || {};
+    const result = {};
+    const reg = String(f?.reg || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const raft = config.rafts?.[reg];
+    const cht = [f?.dep, f?.ades || f?.dest].some((a) => ["CHT", "NZCI"].includes(String(a || "").trim().toUpperCase()));
+    if (raft) result["Life Rafts"] = cht ? Number(raft.quantity) * Number(raft.weight_kg) : 0;
+    if (config.emk_weight_kg != null) {
+      const departure = Date.parse(f?.std_nz || "");
+      const arrival = Date.parse(f?.sta_nz || "");
+      if (!Number.isFinite(departure) || !Number.isFinite(arrival) || arrival < departure) return null;
+      result.EMK = arrival - departure > Number(config.emk_threshold_minutes ?? 120) * 60000 ? Number(config.emk_weight_kg) : 0;
+    }
+    return result;
+  }
+
   function estimateOperationalWeights(f, summary) {
     const cargoTotals = cargoTotalsForFlight(f);
     const dow = Number(summary?.weights?.dow?.current || 0);
@@ -2372,7 +2392,14 @@
     const taxiFuel = Number(summary?.fuel?.taxi || 0);
     const landingFuel = Number(summary?.fuel?.landing || 0);
     const operatingBase = dow > 0 ? dow : (bow + fixedOperationalMass);
-    const zfw = operatingBase + dcsPaxMass + allocatedBaggage + freight;
+    const equipment = automaticEquipmentLoads(f);
+    const stationLoads = summary?.loaded_trim?.station_loads || [];
+    let equipmentAdjustment = 0;
+    if (equipment) Object.entries(equipment).forEach(([label, mass]) => {
+      const station = stationLoads.find((item) => String(item.label || "").trim().toLowerCase() === label.toLowerCase());
+      equipmentAdjustment += mass - (dow > 0 ? 0 : Number(station?.mass || 0));
+    });
+    const zfw = operatingBase + dcsPaxMass + allocatedBaggage + freight + equipmentAdjustment;
     const takeoffFuelAllowance = apgTow > 0 && apgZfw > 0
       ? Math.max(0, apgTow - apgZfw)
       : Math.max(0, Number(summary?.fuel?.block || 0) - taxiFuel);
@@ -2874,6 +2901,7 @@
     ` : '<div class="muted">A cargo seat map is not available for this aircraft type.</div>';
     host.innerHTML = `
       <div class="cargo-editor-shell">
+        <div class="cargo-editor-panel"><strong>Automatic equipment</strong><p>${(() => { const loads = automaticEquipmentLoads(f); return loads ? (Object.entries(loads).map(([label, mass]) => `${escapeHtml(label)}: ${Number(mass).toFixed(1)} kg`).join(" ? ") || "No automatic equipment configured") : "EMK could not be calculated from the flight times."; })()}</p></div>
         ${f.cargoAllocationStale ? `<div class="cargo-stale-warning"><div><strong>Out of date</strong><span>Cargo or seat-bag weights were updated on another device.</span></div><button type="button" class="btn btn-primary" data-refresh-saved-cargo>Refresh</button></div>` : ""}
         <div class="cargo-editor-panel" data-cargo-panel="${isTestLayout ? "test" : "freight"}">
           ${isTestLayout ? renderCargoTestPanel() : renderFreightPanel()}
@@ -3028,6 +3056,15 @@
   async function populateCargoEditor(f) {
     const host = cargoEditor;
     if (!host || !f) return;
+    try {
+      const response = await fetch(freightSettingsUrl);
+      const settings = await response.json();
+      if (!response.ok || !settings.ok) throw new Error(settings.error || "Unable to load equipment settings");
+      equipmentSettings = settings.equipment || {};
+    } catch (err) {
+      host.textContent = `Unable to load equipment settings: ${err.message || err}`;
+      return;
+    }
     if (!getApgPlanId(f.apg_plan_id)) {
       renderCargoEditor(f);
       return;
@@ -3038,6 +3075,7 @@
         await fetchPersistedCargoAllocation(f, { apply: true });
       }
       renderCargoEditor(f);
+      renderCargoWeightsSummary(f);
       return;
     }
     f.apgCargoLoading = true;
@@ -3069,6 +3107,13 @@
     const loads = new Map(apgTrim.station_loads.map((row) => [String(row.label || "").trim().toLowerCase(), {
       label: String(row.label || ""), mass: Number(row.mass || 0), arm: Number(row.arm),
     }]));
+    const equipment = automaticEquipmentLoads(f);
+    if (!equipment) return { available: false, reason: "Cannot calculate EMK from flight times; confirm in APG." };
+    for (const [label, mass] of Object.entries(equipment)) {
+      const load = loads.get(label.toLowerCase());
+      if (!load && mass) return { available: false, reason: `${label} station is unavailable; confirm in APG.` };
+      if (load) load.mass = mass;
+    }
     loads.forEach((load, key) => {
       if (key.startsWith("passenger ") || /^row\s+\d+$/.test(key)) load.mass = 0;
     });
@@ -6245,6 +6290,14 @@
       if (!resp.ok || data.ok === false) throw new Error(data.error || "Unable to load settings");
       seatBagTareKg.value = Number(data.seat_bag_tare_kg ?? 7).toFixed(1);
       jumpseatWeightKg.value = Number(data.jumpseat_weight_kg ?? 86).toFixed(1);
+      equipmentSettings = data.equipment || {};
+      emkWeightKg.value = equipmentSettings.emk_weight_kg ?? "";
+      emkThresholdMinutes.value = equipmentSettings.emk_threshold_minutes ?? 120;
+      const regs = new Set([...flights.map((f) => String(f.reg || "").toUpperCase().replace(/[^A-Z0-9]/g, "")), ...Object.keys(equipmentSettings.rafts || {})].filter(Boolean));
+      raftSettingsRows.innerHTML = [...regs].sort().map((reg) => {
+        const item = equipmentSettings.rafts?.[reg] || {};
+        return `<div class="cargo-field" data-raft-reg="${escapeHtml(reg)}"><strong>${escapeHtml(reg)}</strong><label>Raft quantity <input data-raft-quantity type="number" min="0" max="100" step="1" value="${item.quantity ?? ""}"></label><label>Weight per raft (kg) <input data-raft-weight type="number" min="0" step="0.1" value="${item.weight_kg ?? ""}"></label></div>`;
+      }).join("") || '<p>No aircraft registrations are currently on the board.</p>';
       freightSettingsDialog.showModal();
     } catch (err) { alert(err.message || String(err)); }
   }
@@ -6252,9 +6305,20 @@
   if (saveFreightSettings) saveFreightSettings.addEventListener("click", async () => {
     saveFreightSettings.disabled = true;
     try {
-      const resp = await fetch(freightSettingsUrl, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seat_bag_tare_kg: Number(seatBagTareKg.value), jumpseat_weight_kg: Number(jumpseatWeightKg.value) }) });
+      const rafts = {};
+      raftSettingsRows.querySelectorAll("[data-raft-reg]").forEach((row) => {
+        const quantity = row.querySelector("[data-raft-quantity]").value;
+        const weight = row.querySelector("[data-raft-weight]").value;
+        if (quantity !== "" || weight !== "") {
+          if (quantity === "" || weight === "") throw new Error(`Enter both raft quantity and weight for ${row.dataset.raftReg}.`);
+          rafts[row.dataset.raftReg] = { quantity: Number(quantity), weight_kg: Number(weight) };
+        }
+      });
+      const equipment = { rafts, emk_weight_kg: emkWeightKg.value === "" ? null : Number(emkWeightKg.value), emk_threshold_minutes: Number(emkThresholdMinutes.value) };
+      const resp = await fetch(freightSettingsUrl, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seat_bag_tare_kg: Number(seatBagTareKg.value), jumpseat_weight_kg: Number(jumpseatWeightKg.value), equipment }) });
       const data = await resp.json();
       if (!resp.ok || data.ok === false) throw new Error(data.error || "Unable to save settings");
+      equipmentSettings = data.equipment || {};
       freightSettingsDialog.close();
       if (selectedFlight) {
         selectedFlight.freightAllocationLoaded = false;

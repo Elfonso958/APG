@@ -394,6 +394,7 @@ class AppConfig(db.Model):
     apg_create_ahead_hours = db.Column(db.Integer, default=48, nullable=False)
     seat_bag_tare_kg = db.Column(db.Float, default=7.0, nullable=False)
     jumpseat_weight_kg = db.Column(db.Float, default=86.0, nullable=False)
+    equipment_config_json = db.Column(db.Text, default="{}", nullable=False)
     seat_bag_exit_rows_json = db.Column(db.Text, default="{}", nullable=False)
     seatmap_config_json = db.Column(db.Text, default="{}", nullable=False)
     charter_passenger_weights_json = db.Column(db.Text, default="{}", nullable=False)
