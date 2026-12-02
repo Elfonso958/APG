@@ -18,6 +18,28 @@ class JumpseatTests(unittest.TestCase):
         with self.client.session_transaction() as session: session['apg_user_id'] = user.id
     def tearDown(self):
         db.session.remove(); db.drop_all(); self.ctx.pop()
+    def test_sync_state_save_uses_one_read_and_leaves_unchanged_rows(self):
+        import os, tempfile
+        from sqlalchemy import event
+        from app.models import SyncFlightState
+        from app.sync.envision_apg_sync import _save_cache
+        row = SyncFlightState(envision_flight_id="1", core_json='{"x": 1}', fp="same", apg_id=10)
+        db.session.add(row); db.session.commit()
+        original_updated_at = row.updated_at
+        statements = []
+        def capture(conn, cursor, statement, parameters, context, executemany):
+            if statement.lstrip().upper().startswith("SELECT") and "sync_flight_state" in statement:
+                statements.append(statement)
+        event.listen(db.engine, "before_cursor_execute", capture)
+        try:
+            with tempfile.TemporaryDirectory() as folder, patch("app.sync.envision_apg_sync.CACHE_FILE", os.path.join(folder, "cache.json")):
+                _save_cache({"1": {"core": {"x": 1}, "fp": "same", "apg_id": 10}, "2": {"core": {"x": 2}, "fp": "new", "apg_id": 11}})
+            self.assertEqual(len(statements), 1)
+        finally:
+            event.remove(db.engine, "before_cursor_execute", capture)
+        self.assertEqual(db.session.get(SyncFlightState, row.id).updated_at, original_updated_at)
+        self.assertEqual(SyncFlightState.query.filter_by(envision_flight_id="2").one().apg_id, 11)
+
     def test_setting_and_occupancy_persist(self):
         result = self.client.put('/api/dcs/freight-settings', json={'seat_bag_tare_kg': 7, 'jumpseat_weight_kg': 92})
         self.assertEqual(result.status_code, 200)

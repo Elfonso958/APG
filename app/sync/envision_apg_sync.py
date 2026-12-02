@@ -606,28 +606,37 @@ def _save_cache(cache: dict) -> None:
         from app import db
         from app.models import SyncFlightState
         now = datetime.utcnow()
+        # One read replaces a query for each cached flight. Only write rows
+        # whose stored state actually changed.
+        existing = {str(row.envision_flight_id): row for row in SyncFlightState.query.all()}
         for fid, entry in cache.items():
-            if not isinstance(entry, dict):
+            if not isinstance(entry, dict) or not any(k in entry for k in ("core", "fp", "apg_id")):
                 continue
-            if not any(k in entry for k in ("core", "fp", "apg_id")):
-                continue
-            row = SyncFlightState.query.filter_by(envision_flight_id=str(fid)).first()
-            if not row:
+            row = existing.get(str(fid))
+            is_new = row is None
+            if is_new:
                 row = SyncFlightState(envision_flight_id=str(fid), created_at=now)
             core = entry.get("core")
-            if core is not None:
-                try:
-                    row.core_json = json.dumps(core, ensure_ascii=False)
-                except Exception:
-                    row.core_json = None
-            if entry.get("fp") is not None:
-                row.fp = entry.get("fp")
-            if entry.get("apg_id") is not None:
-                row.apg_id = entry.get("apg_id")
-            row.updated_at = now
-            db.session.add(row)
+            try:
+                core_json = json.dumps(core, ensure_ascii=False) if core is not None else None
+            except Exception:
+                core_json = None
+            changed = is_new
+            if core is not None and row.core_json != core_json:
+                row.core_json = core_json
+                changed = True
+            if entry.get("fp") is not None and row.fp != entry["fp"]:
+                row.fp = entry["fp"]
+                changed = True
+            if entry.get("apg_id") is not None and row.apg_id != entry["apg_id"]:
+                row.apg_id = entry["apg_id"]
+                changed = True
+            if changed:
+                row.updated_at = now
+                db.session.add(row)
         db.session.commit()
     except Exception:
+        db.session.rollback()
         logging.warning("DB state save failed; continuing without DB cache.", exc_info=True)
 
 def envision_get_crew_positions(token: str) -> list[dict]:
@@ -1532,11 +1541,13 @@ def update_envision_eta_after_apg_filing(
     apg_bearer: str,
     envision_flight: dict,
     apg_plan_id: int,
+    plan: Optional[dict] = None,
 ) -> bool:
     """Set Envision ETA from ETD + APG EET + taxi at both stations after filing."""
     if envision_flight.get("arrivalLanded") or envision_flight.get("arrivalActual"):
         return False
-    plan = apg_plan_get_details(apg_bearer, apg_plan_id)
+    if plan is None:
+        plan = apg_plan_get_details(apg_bearer, apg_plan_id)
     if not _apg_plan_is_filed(plan):
         return False
 
@@ -1789,6 +1800,31 @@ def build_existing_plan_index(
     return index
 
 
+def build_sync_presence_index(bearer: str, window_from_utc: datetime, window_to_utc: datetime) -> dict:
+    """Use status lists normally; fall back to the complete unfiltered list on error."""
+    try:
+        return build_existing_plan_index(bearer, window_from_utc, window_to_utc)
+    except Exception as exc:
+        logging.warning("Status-filtered APG presence lookup failed: %s", exc)
+        if os.getenv("APG_RECON_WIDEN", "1").lower() not in ("1", "true", "yes"):
+            raise RuntimeError("APG plan presence could not be verified; refusing to create or update plans.") from exc
+    try:
+        plans = apg_get_plan_list(bearer, page_size=200, after=None)
+        index = {}
+        for plan in plans:
+            key = _plan_key_from_apg_row(plan)
+            pid = _plan_id_from_row(plan)
+            if not key or pid is None:
+                continue
+            dt = _utc_min_dt_from_key(key[3])
+            if _dt_in_apg_link_window(dt, window_from_utc, window_to_utc):
+                index[key] = pid
+        logging.info("Using unfiltered APG presence fallback: scanned %d, kept %d.", len(plans), len(index))
+        return index
+    except Exception as exc:
+        raise RuntimeError("APG plan presence could not be verified; refusing to create or update plans.") from exc
+
+
 def _sync_plan_id_for_key(
     key: tuple[str, str, str, Optional[str]],
     existing_index: dict[tuple[str, str, str, Optional[str]], Optional[int]],
@@ -1926,6 +1962,8 @@ def apg_get_plan_list(bearer: str, status: Optional[str] = None, page_size: int 
         r = requests.post(url, headers=headers, json=payload, timeout=30)
         r.raise_for_status()
         data = r.json()
+        if isinstance(data, dict) and isinstance(data.get("status"), dict) and data["status"].get("success") is False:
+            raise RuntimeError("APG plan list failed: " + str(data["status"].get("message") or "unknown error"))
         if isinstance(data, list):
             rows = [p for p in data if isinstance(p, dict)]
         else:
@@ -2247,17 +2285,21 @@ def apg_plan_edit(bearer: str, plan_payload: Dict[str, Any]) -> Dict[str, Any]:
 # ===========================
 # Transform: Envision â†’ APG
 # ===========================
-def build_creation_field19(raft: dict, passenger_count: int, crew_count: int) -> dict:
+def build_creation_field19(raft: dict | None, passenger_count: int, crew_count: int, is_cht: bool = True) -> dict:
     """Build the supplementary search-and-rescue details for a new plan."""
+    if passenger_count < 0 or crew_count < 1 or passenger_count + crew_count > 999:
+        raise ValueError("Unable to determine a valid total POB from booked passengers and assigned crew.")
+    field = {"P": f"{passenger_count + crew_count:03d}"}
+    if not is_cht:
+        return field
     if not isinstance(raft, dict):
         raise ValueError("Life raft settings are missing for this aircraft.")
     quantity = int(raft.get("quantity", 0))
     capacity = raft.get("capacity")
     if quantity and (capacity is None or int(capacity) <= 0):
         raise ValueError("A positive total life raft capacity is required for this aircraft.")
-    if passenger_count < 0 or crew_count < 1 or passenger_count + crew_count > 999:
-        raise ValueError("Unable to determine a valid total POB from booked passengers and assigned crew.")
-    return {"DINGHIESNUMBER": str(quantity), "DINGHIESCAPACITY": str(capacity or 0), "DINGHIESCOLOR": "YELLOW", "P": f"{passenger_count + crew_count:03d}", "R": "VE", "S": "M", "J": "LF"}
+    field.update({"DINGHIESNUMBER": str(quantity), "DINGHIESCAPACITY": str(capacity or 0), "DINGHIESCOLOR": "YELLOW", "R": "VE", "S": "M", "J": "LF"})
+    return field
 
 
 def reconcile_field19(plan: dict, desired: dict) -> tuple[dict, list[str]]:
@@ -2285,7 +2327,8 @@ def creation_field19_for_flight(f: dict, etd: datetime, crew_count: int, all_fli
     equipment = read_config(cfg.equipment_config_json if cfg else None)
     reg = normalize_reg(f.get("flightRegistrationDescription") or f.get("aircraftRegistration"))
     raft = (equipment.get("rafts") or {}).get(reg)
-    if raft is None:
+    is_cht = any(str(f.get(key) or "").strip().upper() in {"CHT", "NZCI"} for key in ("departurePlaceDescription", "arrivalPlaceDescription"))
+    if is_cht and raft is None:
         raise ValueError(f"Life raft settings are missing for {reg or 'this aircraft'}.")
     if not etd:
         raise ValueError("Flight departure time is missing.")
@@ -2319,7 +2362,7 @@ def creation_field19_for_flight(f: dict, etd: datetime, crew_count: int, all_fli
                 raise ValueError("The selected jumpseat passenger could not be uniquely matched to the booked passenger list.")
         else:
             pax_count += 1
-    return build_creation_field19(raft, pax_count, crew_count)
+    return build_creation_field19(raft, pax_count, crew_count, is_cht=is_cht)
 
 
 def envision_to_apg_plan(f: Dict[str, Any], aircraft_id: Optional[int], pic_name: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -2552,34 +2595,9 @@ def main(
         logging.warning(f"Could not fetch APG crew list: {e}")
         crewcode_to_id = {}
 
-    # Presence index (key â†’ plan_id or None) within window
-    try:
-        existing_index = build_existing_plan_index(apg_bearer, window_from_utc, window_to_utc)
-    except Exception as e:
-        logging.warning(f"Could not build presence index from APG: {e}")
-        existing_index = {}
-
-    # --- Fallback: widen presence index if some /plan/list status calls failed ---
-    try:
-        if os.getenv("APG_RECON_WIDEN", "1").lower() in ("1", "true", "yes"):
-            plans_all = apg_get_plan_list(apg_bearer, page_size=200, after=None)  # no status filter
-            for p in plans_all:
-                k = _plan_key_from_apg_row(p)
-                pid = _plan_id_from_row(p)
-                if not (k and pid):
-                    continue
-                # window filter again
-                try:
-                    ekey = k[3]
-                    dt = datetime.strptime(ekey, "%Y-%m-%dT%H:%MZ").replace(tzinfo=timezone.utc) if ekey else None
-                except Exception:
-                    dt = None
-                if not dt or not (window_from_utc <= dt <= window_to_utc):
-                    continue
-                if k not in existing_index or existing_index.get(k) is None:
-                    existing_index[k] = pid
-    except Exception as e:
-        logging.warning("Presence index widen failed: %s", e)
+    # Fail closed if no complete presence list is available: an empty index
+    # after an API failure could otherwise create duplicate flight plans.
+    existing_index = build_sync_presence_index(apg_bearer, window_from_utc, window_to_utc)
 
     # also index by (flight_no, ADEP, ADES) to ignore EOBT when matching
     existing_index_by3: dict[tuple[str, str, str], Optional[int]] = {}
@@ -3221,10 +3239,18 @@ def main(
         # APG owns EET once the plan is filed.  Mirror that operational ETA
         # back to Envision without waiting for any other Envision field to
         # change, so the normal no-change shortcut below remains safe.
-        if plan_id_to_update is not None:
+        existing_plan = None
+        plan_fetch_error = None
+        if plan_id_to_update is not None and (field19_enabled or not (f.get("arrivalLanded") or f.get("arrivalActual"))):
+            try:
+                existing_plan = apg_plan_get_details(apg_bearer, int(plan_id_to_update))
+            except Exception as exc:
+                plan_fetch_error = exc
+                logging.exception("Could not fetch APG plan %s for flight %s.", plan_id_to_update, fid)
+        if plan_id_to_update is not None and existing_plan is not None:
             try:
                 update_envision_eta_after_apg_filing(
-                    env_token, apg_bearer, f, int(plan_id_to_update)
+                    env_token, apg_bearer, f, int(plan_id_to_update), plan=existing_plan
                 )
             except Exception:
                 logging.exception(
@@ -3239,7 +3265,8 @@ def main(
         if field19_enabled and plan_id_to_update is not None:
             try:
                 desired = _creation_field19()
-                existing_plan = apg_plan_get(apg_bearer, int(plan_id_to_update))
+                if existing_plan is None:
+                    raise RuntimeError(f"APG plan could not be fetched: {plan_fetch_error}")
                 updated_field19, field19_changes = reconcile_field19(existing_plan, desired)
                 if field19_changes and _apg_plan_is_filed(existing_plan):
                     field19_issue = "Field 19 differs on a filed/active plan; update it through the approved flight-plan amendment process."
@@ -3268,7 +3295,8 @@ def main(
             payload["id"] = int(plan_id_to_update)
             reason_parts = [t for t in [change_reason, _format_changes(prev_core, core)] if t]
             if field19_changes:
-                reason_parts.append("Field 19: " + "; ".join(field19_changes))
+                reason_parts.append("Field 19 updated")
+                reason_parts.extend(field19_changes)
             if field19_issue:
                 reason_parts.append(field19_issue)
             reason_text = "; ".join(reason_parts) or "changed"
@@ -4322,6 +4350,8 @@ def apg_get_plan_list(bearer: str, status: Optional[str] = None, page_size: int 
         r = requests.post(url, headers=headers, json=payload, timeout=30)
         r.raise_for_status()
         data = r.json()
+        if isinstance(data, dict) and isinstance(data.get("status"), dict) and data["status"].get("success") is False:
+            raise RuntimeError("APG plan list failed: " + str(data["status"].get("message") or "unknown error"))
 
         # Normalise to a list of plan dicts
         rows: list[dict] = []

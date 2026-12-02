@@ -72,9 +72,9 @@ def equipment_loads(config, flight):
     arr = str(flight.get("arrivalPlaceDescription") or "").strip().upper()
     out = {}
     rafts = config.get("rafts") or {}
-    if reg in rafts:
+    if reg in rafts and (dep in ("CHT", "NZCI") or arr in ("CHT", "NZCI")):
         item = rafts[reg]
-        out["Life Rafts"] = item["quantity"] * item["weight_kg"] if dep in ("CHT", "NZCI") or arr in ("CHT", "NZCI") else 0
+        out["Life Rafts"] = item["quantity"] * item["weight_kg"]
     weight = config.get("emk_weight_kg")
     if weight is not None:
         start = _time(flight.get("departureEstimate") or flight.get("departureScheduled"))

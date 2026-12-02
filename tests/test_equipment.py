@@ -15,7 +15,7 @@ class EquipmentTests(unittest.TestCase):
         self.flight.update(departurePlaceDescription="NZAA", arrivalPlaceDescription="CHT", flightRegistrationDescription="ZK-CIW")
         self.assertEqual(equipment_loads(self.config, self.flight)["Life Rafts"], 15)
         self.flight["arrivalPlaceDescription"] = "NZWN"
-        self.assertEqual(equipment_loads(self.config, self.flight)["Life Rafts"], 0)
+        self.assertNotIn("Life Rafts", equipment_loads(self.config, self.flight))
 
     def test_invalid_time_and_settings(self):
         self.flight["arrivalEstimate"] = None
@@ -28,6 +28,17 @@ class EquipmentTests(unittest.TestCase):
         result = validate_config({"rafts": {"ZK-CIW": {"quantity": 1, "weight_kg": 15, "capacity": 12}}, "field19_enabled": True})
         self.assertTrue(result["field19_enabled"])
         self.assertEqual(result["rafts"]["ZKCIW"]["capacity"], 12)
+
+    def test_non_cht_updates_only_pob_and_preserves_rescue_fields(self):
+        desired = build_creation_field19(None, 21, 3, is_cht=False)
+        self.assertEqual(desired, {"P": "024"})
+        existing = {"field19": {"P": "020", "DINGHIESNUMBER": "1", "DINGHIESCAPACITY": "25", "R": "U", "S": "P", "J": "V"}}
+        merged, changes = reconcile_field19(existing, desired)
+        self.assertEqual(changes, ["P: 020 -> 024"])
+        self.assertEqual(merged["DINGHIESNUMBER"], "1")
+        self.assertEqual(merged["R"], "U")
+        self.assertEqual(merged["S"], "P")
+        self.assertEqual(merged["J"], "V")
 
     def test_existing_field19_merge_and_changes(self):
         existing = {"field19": {"A": "WHITE", "E": "0306", "C": "PILOT", "P": "010", "R": "U"}}

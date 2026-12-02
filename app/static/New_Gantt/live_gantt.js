@@ -2366,7 +2366,7 @@
     const reg = String(f?.reg || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
     const raft = config.rafts?.[reg];
     const cht = [f?.dep, f?.ades || f?.dest].some((a) => ["CHT", "NZCI"].includes(String(a || "").trim().toUpperCase()));
-    if (raft) result["Life Rafts"] = cht ? Number(raft.quantity) * Number(raft.weight_kg) : 0;
+    if (raft && cht) result["Life Rafts"] = Number(raft.quantity) * Number(raft.weight_kg);
     if (config.emk_weight_kg != null) {
       const departure = Date.parse(f?.std_nz || "");
       const arrival = Date.parse(f?.sta_nz || "");

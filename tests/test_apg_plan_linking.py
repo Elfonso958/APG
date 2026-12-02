@@ -8,10 +8,40 @@ from app.sync.envision_apg_sync import (
     _cached_plan_owner_is_unambiguous,
     _saved_closed_plan_matches_row,
     attach_apg_presence_to_rows,
+    build_sync_presence_index,
+    update_envision_eta_after_apg_filing,
+    apg_get_plan_list,
 )
 
 
 class ApgPlanLinkingTests(unittest.TestCase):
+    def test_presence_fallback_only_when_status_lookup_fails(self):
+        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        end = datetime(2026, 12, 4, tzinfo=timezone.utc)
+        key = ("CVA123", "NZAA", "NZCI", "2026-12-02T01:00Z")
+        plan = {"id": 55, "flight_no": "CVA123", "adep": "NZAA", "ades": "NZCI", "eobt": "2026-12-02T01:00:00Z"}
+        with patch("app.sync.envision_apg_sync.build_existing_plan_index", return_value={key: 55}), patch("app.sync.envision_apg_sync.apg_get_plan_list") as wider:
+            self.assertEqual(build_sync_presence_index("token", start, end), {key: 55})
+            wider.assert_not_called()
+        with patch("app.sync.envision_apg_sync.build_existing_plan_index", side_effect=RuntimeError("status failed")), patch("app.sync.envision_apg_sync.apg_get_plan_list", return_value=[plan]):
+            self.assertEqual(build_sync_presence_index("token", start, end), {key: 55})
+        with patch("app.sync.envision_apg_sync.build_existing_plan_index", side_effect=RuntimeError("status failed")), patch("app.sync.envision_apg_sync.apg_get_plan_list", side_effect=RuntimeError("all failed")):
+            with self.assertRaisesRegex(RuntimeError, "refusing"):
+                build_sync_presence_index("token", start, end)
+
+    def test_apg_plan_list_rejects_api_failure_response(self):
+        response = MagicMock()
+        response.json.return_value = {"status": {"success": False, "message": "unauthorized"}}
+        with patch("app.sync.envision_apg_sync.requests.post", return_value=response):
+            with self.assertRaisesRegex(RuntimeError, "unauthorized"):
+                apg_get_plan_list("token", status="draft")
+
+    def test_eta_reuses_supplied_plan(self):
+        with patch("app.sync.envision_apg_sync.apg_plan_get_details") as getter:
+            result = update_envision_eta_after_apg_filing("env", "apg", {"id": 1}, 2, plan={"stage": "draft"})
+        self.assertFalse(result)
+        getter.assert_not_called()
+
     def test_closed_plan_is_verified_against_flight_route_and_time(self):
         row = {"flight": "3C532", "dep": "CHT", "ades": "WLG", "std_utc": "2026-11-26T19:45:00+00:00"}
         plan = {"id": "4973208", "flight_no": "CVA532", "adep": "NZCI", "ades": "NZWN", "eobt": "2026-11-26T19:45:00+00:00", "status": "favourite", "stage": "closed"}
