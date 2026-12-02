@@ -3878,9 +3878,9 @@ def update_apg_plan_from_dcs_row(
     aircraft_reg = _extract_aircraft_reg(dcs_flight, plan)
     apply_dcs_passengers_to_apg_rows(loading, dcs_flight, aircraft_reg=aircraft_reg, passenger_weights=passenger_weights)
     if jumpseat_load is not None:
-        stations = [st for st in loading if str(st.get("label") or "").strip().lower() == "jumpseat"]
+        stations = [st for st in loading if str(st.get("label") or "").strip().lower() in {"jumpseat", "observer"}]
         if len(stations) != 1:
-            raise ValueError("APG plan must contain exactly one Jumpseat station")
+            raise ValueError("APG plan must contain exactly one Jumpseat station or Observer station")
         stations[0]["items"] = []
         load = stations[0].setdefault("customLoad", {})
         load.update(mass=float(jumpseat_load), pob_count=1 if jumpseat_load > 0 else 0)

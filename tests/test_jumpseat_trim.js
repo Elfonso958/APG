@@ -2,6 +2,7 @@
 const assert = require('assert');
 const src = fs.readFileSync('app/static/New_Gantt/live_gantt.js', 'utf8');
 const fn = src.slice(src.indexOf('  function projectedLoadedTrim('), src.indexOf('  function longitudinalEnvelopeAtMass('));
+const automaticEquipmentLoads = () => ({});
 const normalizeSeatCode = s => String(s || '').trim().toUpperCase();
 const saabOperationalTrimEnvelope = () => null;
 const longitudinalEnvelopeAtMass = () => ({available:false});
@@ -20,4 +21,10 @@ const missing = projectedLoadedTrim({...base,jumpseatOccupied:true}, {...trim,st
 assert.strictEqual(missing.available,false);
 const unchanged = projectedLoadedTrim({pax_list:[]}, {...trim,station_loads:trim.station_loads.map(x=>x.label==='Jumpseat'?{...x,mass:86}:x)});
 assert.strictEqual(unchanged.mass,1086);
+const observerTrim = {...trim,station_loads:trim.station_loads.map(x=>x.label==='Jumpseat'?{...x,label:'Observer'}:x)};
+const observer = projectedLoadedTrim({...base,jumpseatOccupied:true}, observerTrim);
+assert.strictEqual(observer.mass, 1086);
+assert.strictEqual(observer.cg_arm, occupied.cg_arm);
+const ambiguous = projectedLoadedTrim({...base,jumpseatOccupied:true}, {...observerTrim,station_loads:[...observerTrim.station_loads,{label:'Jumpseat',mass:0,arm:50}]});
+assert.strictEqual(ambiguous.available,false);
 console.log('Jumpseat trim projection checks passed');

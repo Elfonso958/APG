@@ -4375,7 +4375,7 @@ def api_apg_plan_cargo_summary(plan_id: int):
             continue
         if low in {"bem", "bew", "basic empty", "basic empty weight", "empty aircraft"}:
             continue
-        if low.startswith("passenger ") or low == "jumpseat":
+        if low.startswith("passenger ") or low in {"jumpseat", "observer"}:
             continue
         fixed_operational_mass += mass
 

@@ -135,6 +135,17 @@ class JumpseatTests(unittest.TestCase):
             self.assertEqual(jump['customLoad']['pob_count'], count)
             self.assertEqual(jump['items'], [])
     @patch('app.sync.envision_apg_sync.apg_plan_get')
+    def test_observer_station_and_ambiguous_stations(self, get_plan):
+        get_plan.return_value = {'massAndBalance': {'loading': [{'label': 'Observer', 'customLoad': {'mass': 0, 'pob_count': 0}}]}}
+        result = update_apg_plan_from_dcs_row('token', 99, {'reg': 'ZK-MCO', 'Passengers': []}, jumpseat_load=86, preview_only=True)
+        station = result['payload']['massAndBalance']['loading'][0]
+        self.assertEqual(station['customLoad']['mass'], 86)
+        self.assertEqual(station['customLoad']['pob_count'], 1)
+        get_plan.return_value['massAndBalance']['loading'].append({'label': 'Jumpseat', 'customLoad': {}})
+        with self.assertRaises(ValueError):
+            update_apg_plan_from_dcs_row('token', 99, {'reg': 'ZK-MCO', 'Passengers': []}, jumpseat_load=86, preview_only=True)
+
+    @patch('app.sync.envision_apg_sync.apg_plan_get')
     def test_draft_payload_includes_aircraft_id(self, get_plan):
         get_plan.return_value = {'stage': 'draft', 'aircraft_id': '558171', 'massAndBalance': {'loading': []}}
         result = update_apg_plan_from_dcs_row('token', 99, {'reg': 'ZK-CIW', 'Passengers': []}, preview_only=True)

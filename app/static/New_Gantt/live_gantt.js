@@ -3119,7 +3119,9 @@
     });
     let selectedSeat = "";
     if (f?.jumpseatStateSet) {
-      const jumpLoad = loads.get("jumpseat");
+      const jumpStations = apgTrim.station_loads.filter((row) => ["jumpseat", "observer"].includes(String(row.label || "").trim().toLowerCase()));
+      if (jumpStations.length !== 1) return { available: false, reason: "APG must have exactly one Jumpseat or Observer station; confirm trim in APG." };
+      const jumpLoad = loads.get(String(jumpStations[0].label).trim().toLowerCase());
       if (!jumpLoad || !Number.isFinite(jumpLoad.arm)) return { available: false, reason: "APG jumpseat station arm is unavailable; confirm trim in APG." };
       jumpLoad.mass = f.jumpseatOccupied ? Math.max(0, Number(f.jumpseatWeightKg ?? 86)) : 0;
       if (f.jumpseatOccupied && f.jumpseatPassenger) {
