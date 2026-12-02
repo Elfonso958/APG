@@ -4034,7 +4034,9 @@
     const defectTotal = Number.isFinite(Number(f.defect_total)) ? Number(f.defect_total) : defectCount;
 
     const apgPlanId = getApgPlanId(f.apg_plan_id);
-    const apgLinkedHtml = apgPlanId
+    const apgLinkedHtml = f.apg_presence_pending
+      ? '<span title="Checking APG for this flight">Checking APG?</span>'
+      : apgPlanId
       ? `<a class="apg-route-link" href="${apgRouteUrl(f, apgPlanId)}" target="_blank" rel="noopener noreferrer" title="Open APG route ${apgPlanId}">APG Linked</a>`
       : `<span title="No APG plan">No APG</span>${canManualLink && f.envision_flight_id ? ` <button class="detail-manual-link" type="button" data-manual-apg-link="${escapeHtml(String(f.envision_flight_id))}">Manual link</button>` : ""}`;
     const dcsLinked = Boolean(f.dcs_linked);
