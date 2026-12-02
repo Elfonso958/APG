@@ -245,11 +245,12 @@ def create_app():
                     _db.session.add(run); _db.session.commit()
 
                     create_ahead_hours = min(max(int(cfg.apg_create_ahead_hours or 48), 1), 336)
-                    from .sync_reporting import record_flight, record_window
+                    from .sync_reporting import record_flight, record_window, record_progress
                     res = run_sync_once_return_summary(
                         future_hours_override=create_ahead_hours,
                         event_callback=lambda ev: record_flight(run.id, ev),
                         window_callback=lambda *window: record_window(run.id, *window),
+                        progress_callback=lambda message: record_progress(run.id, message),
                     ) or {}
                     outcome = _normalise_sync_result(res)
 

@@ -1613,86 +1613,68 @@ def api_kmh_export():
 # ---- Manual run ----
 @api_bp.post("/sync/run")
 def api_sync_run_once():
-    logger = current_app.logger
-
-    # read manual window from JSON body, form, or querystring
+    """Start a manual sync in the background and return its run ID."""
+    import threading
+    from . import _run_lock
     data = request.get_json(silent=True) or {}
-    date_from_utc = (
-        data.get("date_from_utc")
-        or request.form.get("date_from_utc")
-        or request.args.get("date_from_utc")
-    )
-    date_to_utc = (
-        data.get("date_to_utc")
-        or request.form.get("date_to_utc")
-        or request.args.get("date_to_utc")
-    )
-
-    logger.info("Manual run requested: from=%s to=%s", date_from_utc, date_to_utc)
-
-    initiated_by = request.args.get("by") or "web"
-    run = SyncRun(
-        started_at=datetime.utcnow(),
-        run_type="manual",
-        initiated_by=initiated_by,
-    )
-    db.session.add(run)
-    db.session.commit()  # get run.id so we can link SyncFlightLog rows
-
-    # --- Call the core sync with protection so we ALWAYS save a row ---
+    date_from_utc = data.get("date_from_utc") or request.form.get("date_from_utc") or request.args.get("date_from_utc")
+    date_to_utc = data.get("date_to_utc") or request.form.get("date_to_utc") or request.args.get("date_to_utc")
+    if not _run_lock.acquire(blocking=False):
+        return jsonify(ok=False, error="Another sync is already running. Open its run details to see live progress."), 409
     try:
-        from .sync_reporting import record_flight, record_window
-        res = run_sync_once_return_summary(
-            date_from_utc=date_from_utc,
-            date_to_utc=date_to_utc,
-            event_callback=lambda ev: record_flight(run.id, ev),
-            window_callback=lambda *window: record_window(run.id, *window),
-        ) or {}
-    except Exception as e:
-        logger.exception("Manual sync run crashed")
-
-        run.finished_at = datetime.utcnow()
-        run.ok = False
-
-        run.created  = 0
-        run.skipped  = 0
-        run.warnings = 0
-
-        msg = f"Sync crashed: {e!r}"
-        run.error    = msg
-        run.log_tail = msg
-
-        run.window_from_local = None
-        run.window_to_local   = None
-        run.window_from_utc   = None
-        run.window_to_utc     = None
-
+        app = current_app._get_current_object()
+        run = SyncRun(started_at=datetime.utcnow(), run_type="manual", initiated_by=request.args.get("by") or "web")
         db.session.add(run)
         db.session.commit()
-        return jsonify({"id": run.id, "ok": False, "error": msg}), 500
+        run_id = run.id
 
-    logger.info("Manual sync summary: %r", res)
+        def work():
+            with app.app_context():
+                try:
+                    from .sync_reporting import record_flight, record_window, record_progress
+                    result = run_sync_once_return_summary(
+                        date_from_utc=date_from_utc, date_to_utc=date_to_utc,
+                        event_callback=lambda ev: record_flight(run_id, ev),
+                        window_callback=lambda *window: record_window(run_id, *window),
+                        progress_callback=lambda message: record_progress(run_id, message),
+                    ) or {}
+                    outcome = _normalise_sync_result(result)
+                    run = db.session.get(SyncRun, run_id)
+                    if run is None:
+                        raise RuntimeError("Sync run record no longer exists")
+                    run.finished_at = datetime.utcnow()
+                    run.ok = outcome["ok"]
+                    run.created = outcome["created"]
+                    run.skipped = outcome["skipped"]
+                    run.warnings = outcome["warnings"]
+                    run.error = outcome["error"]
+                    run.log_tail = outcome["log_tail"] or run.log_tail
+                    run.window_from_local = result.get("window_from_local")
+                    run.window_to_local = result.get("window_to_local")
+                    run.window_from_utc = result.get("window_from_utc")
+                    run.window_to_utc = result.get("window_to_utc")
+                    db.session.commit()
+                except Exception as exc:
+                    app.logger.exception("Manual sync run crashed")
+                    try:
+                        db.session.rollback()
+                        run = db.session.get(SyncRun, run_id)
+                        if run:
+                            run.finished_at = datetime.utcnow()
+                            run.ok = False
+                            run.error = f"Sync crashed: {exc}"
+                            run.log_tail = ((run.log_tail or "") + "\n" + run.error)[-12000:]
+                            db.session.commit()
+                    except Exception:
+                        app.logger.exception("Could not record manual sync failure")
+                finally:
+                    _run_lock.release()
 
-    # --- Normalise counters and text fields ---
-    outcome = _normalise_sync_result(res)
-
-    run.finished_at = datetime.utcnow()
-    run.ok          = outcome["ok"]
-    run.created     = outcome["created"]
-    run.skipped     = outcome["skipped"]
-    run.warnings    = outcome["warnings"]
-    run.error       = outcome["error"]
-    run.log_tail    = outcome["log_tail"]
-
-    run.window_from_local = res.get("window_from_local")
-    run.window_to_local   = res.get("window_to_local")
-    run.window_from_utc   = res.get("window_from_utc")
-    run.window_to_utc     = res.get("window_to_utc")
-
-    db.session.add(run)
-    db.session.commit()   # commits BOTH SyncRun + all SyncFlightLog rows
-
-    return jsonify({"id": run.id, "ok": run.ok})
+        threading.Thread(target=work, name=f"manual-sync-{run_id}", daemon=True).start()
+        return jsonify(id=run_id, ok=True, running=True, detail_url=url_for("ui.sync_run_detail", rid=run_id)), 202
+    except Exception:
+        _run_lock.release()
+        raise
 
 # ---- List runs ----
 @api_bp.get("/sync/runs")

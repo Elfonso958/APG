@@ -41,6 +41,13 @@ SYNC_EVENTS: list[dict] = []
 from contextvars import ContextVar
 _SYNC_EVENT_CALLBACK = ContextVar("sync_event_callback", default=None)
 _SYNC_EVENT_LIST = ContextVar("sync_event_list", default=None)
+_SYNC_PROGRESS_CALLBACK = ContextVar("sync_progress_callback", default=None)
+
+def _sync_progress(message):
+    callback = _SYNC_PROGRESS_CALLBACK.get()
+    if callback:
+        callback(message)
+
 
 load_dotenv()
 
@@ -2520,12 +2527,14 @@ def main(
     cache = _load_cache()  # fid -> {"fp": "...", "core": {...}, "apg_id": int, "key": (...) } OR legacy "fp" string
 
     # ---------- Envision ----------
+    _sync_progress("Connecting to Zenith and fetching scheduled flights.")
     logging.info("Authenticating to Envisionâ€¦")
     env_auth = envision_authenticate()
     env_token = env_auth["token"]
 
     flights = envision_get_flights(env_token, window_from_utc, window_to_utc)
     logging.info(f"Envision flights fetched: {len(flights)}")
+    _sync_progress(f"Fetched {len(flights)} scheduled flights; connecting to APG.")
 
     # Exact in-window filter by EOBT (UTC)
     def _eobt_utc(f):
@@ -2597,7 +2606,9 @@ def main(
 
     # Fail closed if no complete presence list is available: an empty index
     # after an API failure could otherwise create duplicate flight plans.
+    _sync_progress("Checking existing APG flight plans and possible duplicates.")
     existing_index = build_sync_presence_index(apg_bearer, window_from_utc, window_to_utc)
+    _sync_progress(f"Found {len(existing_index)} APG plan matches in the search window; reconciling flights.")
 
     # also index by (flight_no, ADEP, ADES) to ignore EOBT when matching
     existing_index_by3: dict[tuple[str, str, str], Optional[int]] = {}
@@ -2779,6 +2790,7 @@ def main(
     sync_config = db.session.get(AppConfig, 1)
     field19_enabled = bool(read_config(sync_config.equipment_config_json if sync_config else None).get("field19_enabled", False))
     # ---------- process each (remaining) flight ----------
+    _sync_progress(f"Checking {len(flights)} flights; results will appear as each flight is processed.")
     for f in flights:
         # Resolve crew (single Envision call per flight)
         crew_raw = None
@@ -3622,6 +3634,7 @@ def run_sync_once_return_summary(
     future_hours_override: Optional[int] = None,
     event_callback=None,
     window_callback=None,
+    progress_callback=None,
 ) -> dict:
     """
     Calls main() and returns a simple summary dict for the GUI/history.
@@ -3654,6 +3667,7 @@ def run_sync_once_return_summary(
         window_callback(window_from_local, window_to_local, window_from_utc, window_to_utc)
     callback_token = _SYNC_EVENT_CALLBACK.set(event_callback)
     events_token = _SYNC_EVENT_LIST.set(events)
+    progress_token = _SYNC_PROGRESS_CALLBACK.set(progress_callback)
     created = skipped = warnings_total = None
     try:
         import io, re
@@ -3712,6 +3726,7 @@ def run_sync_once_return_summary(
     finally:
         _SYNC_EVENT_CALLBACK.reset(callback_token)
         _SYNC_EVENT_LIST.reset(events_token)
+        _SYNC_PROGRESS_CALLBACK.reset(progress_token)
 
 # ---------------------------
 # APG: plan get + pax update

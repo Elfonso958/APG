@@ -127,8 +127,8 @@
           body: JSON.stringify(payload),
         });
         const data = await res.json();
-        alert("Sync run #" + data.id + " " + (data.ok ? "OK" : "FAILED"));
-        location.reload();
+        if (!res.ok || !data.ok || !data.detail_url) throw new Error(data.error || "Unable to start the sync.");
+        window.location.assign(data.detail_url);
       }
 
       buttons.forEach((btn) => btn.addEventListener("click", (e) => {
@@ -145,12 +145,15 @@
         const fromVal = inputFrom.value;
         const toVal = inputTo.value;
         if (!fromVal || !toVal) return;
+        const submitButton = form.querySelector('[type="submit"]');
+        if (submitButton) submitButton.disabled = true;
         try {
           await submitSync(fromVal, toVal);
         } catch (err) {
           console.error("Sync error", err);
           alert("Sync failed: " + (err?.message || err));
         } finally {
+          if (submitButton) submitButton.disabled = false;
           if (dlg) dlg.close();
         }
       });

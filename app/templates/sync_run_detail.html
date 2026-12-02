@@ -243,18 +243,49 @@
         </div>
       </section>
     {% else %}
-      <div class="empty-state">No flight outcomes were recorded. The run may have stopped before the first flight was recorded; APG changes cannot be inferred from this empty list.</div>
+      <div class="empty-state">{% if not r.finished_at %}No flight outcomes recorded yet. Watch the live log below; results appear here when you refresh or the run finishes.{% else %}No flight outcomes were recorded. APG changes cannot be inferred from this empty list.{% endif %}</div>
     {% endfor %}
   </div>
 </div>
 
 <div class="card">
   <div class="card-header">
-    <div class="card-title">Log Tail</div>
+    <div class="card-title">{% if not r.finished_at %}Live sync log{% else %}Log Tail{% endif %}</div>
+    {% if not r.finished_at %}<div class="muted small" id="live-sync-status">Checking for updates every 3 seconds...</div>{% endif %}
   </div>
   <div class="card-body">
-    <pre class="log-tail">{{ r.log_tail or "No log was recorded for this run. Historical details cannot be recovered from this page." }}</pre>
+    <pre class="log-tail" id="live-sync-log" aria-live="polite">{{ r.log_tail or "No log was recorded for this run. Historical details cannot be recovered from this page." }}</pre>
   </div>
 </div>
 
+{% endblock %}
+
+{% block scripts %}
+{{ super() }}
+{% if not r.finished_at %}
+<script>
+(() => {
+  const log = document.getElementById("live-sync-log");
+  const status = document.getElementById("live-sync-status");
+  async function poll() {
+    try {
+      const response = await fetch({{ url_for('api.api_sync_run_detail', rid=r.id)|tojson }}, {cache: "no-store", headers: {"Accept": "application/json"}});
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const run = await response.json();
+      if (run.log_tail && log.textContent !== run.log_tail) {
+        const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 50;
+        log.textContent = run.log_tail;
+        if (atBottom) log.scrollTop = log.scrollHeight;
+      }
+      if (run.finished_at) { window.location.reload(); return; }
+      status.textContent = "Checking for updates every 3 seconds. An interrupted run may stop producing updates.";
+    } catch (error) {
+      status.textContent = "Unable to refresh the log; retrying.";
+    }
+    window.setTimeout(poll, 3000);
+  }
+  poll();
+})();
+</script>
+{% endif %}
 {% endblock %}
