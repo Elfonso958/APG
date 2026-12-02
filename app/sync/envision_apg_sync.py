@@ -2247,6 +2247,66 @@ def apg_plan_edit(bearer: str, plan_payload: Dict[str, Any]) -> Dict[str, Any]:
 # ===========================
 # Transform: Envision â†’ APG
 # ===========================
+def build_creation_field19(raft: dict, passenger_count: int, crew_count: int) -> dict:
+    """Build the supplementary search-and-rescue details for a new plan."""
+    if not isinstance(raft, dict):
+        raise ValueError("Life raft settings are missing for this aircraft.")
+    quantity = int(raft.get("quantity", 0))
+    capacity = raft.get("capacity")
+    if quantity and (capacity is None or int(capacity) <= 0):
+        raise ValueError("A positive total life raft capacity is required for this aircraft.")
+    if passenger_count < 0 or crew_count < 1 or passenger_count + crew_count > 999:
+        raise ValueError("Unable to determine a valid total POB from booked passengers and assigned crew.")
+    return {"DINGHIESNUMBER": str(quantity), "DINGHIESCAPACITY": str(capacity or 0), "DINGHIESCOLOR": "YELLOW", "P": f"{passenger_count + crew_count:03d}", "R": "VE", "S": "M", "J": "LF"}
+
+
+def creation_field19_for_flight(f: dict, etd: datetime, crew_count: int, all_flights: list, passenger_cache: dict) -> dict:
+    """Read the same passenger source as the flight board for a new plan."""
+    from ..equipment import read_config, normalize_reg
+    from ..models import FlightCargoAllocation
+    from ..jumpseat import load_identity, matching_indexes
+    from ..views import _enrich_rows_with_dcs, _propagate_through_pax, _apply_charter_manifests
+    cfg = db.session.get(AppConfig, 1)
+    equipment = read_config(cfg.equipment_config_json if cfg else None)
+    reg = normalize_reg(f.get("flightRegistrationDescription") or f.get("aircraftRegistration"))
+    raft = (equipment.get("rafts") or {}).get(reg)
+    if raft is None:
+        raise ValueError(f"Life raft settings are missing for {reg or 'this aircraft'}.")
+    if not etd:
+        raise ValueError("Flight departure time is missing.")
+    day = etd.astimezone(LOCAL_TZ).date()
+    if day not in passenger_cache:
+        rows = []
+        for item in all_flights:
+            departure = parse_iso(item.get("departureEstimate") or item.get("departureScheduled") or "")
+            if not departure or departure.astimezone(LOCAL_TZ).date() != day:
+                continue
+            arrival = parse_iso(item.get("arrivalEstimate") or item.get("arrivalScheduled") or "")
+            rows.append({"envision_flight_id": item.get("id"), "dep": str(item.get("departurePlaceDescription") or ""), "ades": str(item.get("arrivalPlaceDescription") or ""), "flight_number": str(item.get("flightNumberDescription") or ""), "reg": str(item.get("flightRegistrationDescription") or item.get("aircraftRegistration") or ""), "service_type": str(item.get("flightTypeDescription") or item.get("flightType") or ""), "std_nz": departure.astimezone(LOCAL_TZ), "sta_nz": arrival.astimezone(LOCAL_TZ) if arrival else None, "pax_list": [], "dcs_linked": False})
+        rows.sort(key=lambda item: item["std_nz"])
+        _enrich_rows_with_dcs(rows, day)
+        _propagate_through_pax(rows)
+        _apply_charter_manifests(rows)
+        passenger_cache[day] = {str(item.get("envision_flight_id")): item for item in rows}
+    row = passenger_cache[day].get(str(f.get("id")))
+    if row is None:
+        raise ValueError("Flight is missing from the passenger data for the operating day.")
+    charter_source = row.get("charter_manifest_linked") and "charter" in row.get("service_type", "").lower()
+    if row.get("error") or not (row.get("dcs_linked") or charter_source):
+        raise ValueError("Passenger data for the POB tab is unavailable; cannot calculate POB.")
+    passengers = row.get("pax_list") or []
+    pax_count = len(passengers)
+    jump = FlightCargoAllocation.query.filter_by(envision_flight_id=str(f.get("id"))).first()
+    if jump and jump.jumpseat_occupied:
+        identity = load_identity(jump)
+        if identity:
+            if len(matching_indexes(passengers, identity)) != 1:
+                raise ValueError("The selected jumpseat passenger could not be uniquely matched to the booked passenger list.")
+        else:
+            pax_count += 1
+    return build_creation_field19(raft, pax_count, crew_count)
+
+
 def envision_to_apg_plan(f: Dict[str, Any], aircraft_id: Optional[int], pic_name: Optional[str] = None) -> Optional[Dict[str, Any]]:
     adep = to_icao(f.get("departurePlaceDescription"))
     ades = to_icao(f.get("arrivalPlaceDescription"))
@@ -2680,6 +2740,11 @@ def main(
             "window_to_utc": window_to_utc,
         }
 
+    # Passenger rows are fetched only when a new plan is needed and reused per day.
+    creation_passenger_cache = {}
+    from ..equipment import read_config
+    sync_config = db.session.get(AppConfig, 1)
+    field19_enabled = bool(read_config(sync_config.equipment_config_json if sync_config else None).get("field19_enabled", False))
     # ---------- process each (remaining) flight ----------
     for f in flights:
         # Resolve crew (single Envision call per flight)
@@ -2934,6 +2999,12 @@ def main(
                 changes.append(f"FO: {_v(old.get('fo_name') or old.get('fo_id'))} -> {_v(new.get('fo_name') or new.get('fo_id'))}")
             return "; ".join(changes) if changes else None
 
+        def _creation_field19():
+            if crew_raw is None:
+                raise ValueError("Assigned crew information is unavailable; cannot calculate POB.")
+            crew_count = int(bool(pic_name or pic_empno)) + int(bool(fo_name or fo_empno)) + len(cc_list or [])
+            return creation_field19_for_flight(f, effective_eobt, crew_count, flights, creation_passenger_cache)
+
         # inner push with 401-refresh and special error handling
         def _push(_payload: dict, event_result: str, reason_text: Optional[str]) -> Optional[dict]:
             nonlocal apg_bearer, apg_refresh_token, warnings_total, created, skipped, cache, core
@@ -2950,6 +3021,8 @@ def main(
                         logging.error("APG plan/edit denied on update id=%s â€” retrying as CREATE (drop id)â€¦", bad_id)
                         create_payload = dict(_payload); create_payload.pop("id", None)
                         try:
+                            if field19_enabled:
+                                create_payload["field19"] = _creation_field19()
                             res = apg_plan_edit(apg_bearer, create_payload)
                             reason_text = (reason_text + "; " if reason_text else "") + "APG access denied on update â†’ recreated"
                             _payload = create_payload
@@ -3042,6 +3115,8 @@ def main(
                     logging.error("APG HTTP 403 on update id=%s â€” retrying as CREATE (drop id)â€¦", bad_id)
                     create_payload = dict(_payload); create_payload.pop("id", None)
                     try:
+                        if field19_enabled:
+                            create_payload["field19"] = _creation_field19()
                         res = apg_plan_edit(apg_bearer, create_payload)
                         reason_text = (reason_text + "; " if reason_text else "") + "APG 403 on update â†’ recreated"
                         _payload = create_payload
@@ -3159,6 +3234,14 @@ def main(
                 logging.info(f"APG plan updated for flight {f.get('id')} ({payload['flight_no']}).{log_add}")
         else:
             payload.pop("id", None)
+            try:
+                if field19_enabled:
+                    payload["field19"] = _creation_field19()
+            except Exception as exc:
+                skipped += 1
+                logging.warning("Cannot create flight %s with Field 19: %s", fid, exc)
+                _emit_flight_event(**base_evt, result="failed", reason=f"Field 19 not prepared: {exc}", warnings=None)
+                continue
             res = _push(payload, event_result="created", reason_text=None)
             if res is not None:
                 logging.info(f"APG plan created for flight {f.get('id')} ({payload['flight_no']})")

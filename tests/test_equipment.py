@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 from app.equipment import equipment_loads, validate_config
-from app.sync.envision_apg_sync import update_apg_plan_from_dcs_row
+from app.sync.envision_apg_sync import update_apg_plan_from_dcs_row, build_creation_field19
 
 class EquipmentTests(unittest.TestCase):
     def setUp(self):
@@ -21,6 +21,21 @@ class EquipmentTests(unittest.TestCase):
         self.flight["arrivalEstimate"] = None
         with self.assertRaises(ValueError): equipment_loads(self.config, self.flight)
         with self.assertRaises(ValueError): validate_config({"rafts": {"ZK-CIW": {"quantity": 1, "weight_kg": float("nan")}}})
+
+    def test_field19_cannot_be_enabled_until_capacities_are_set(self):
+        with self.assertRaisesRegex(ValueError, "capacity"):
+            validate_config({"rafts": {"ZK-CIW": {"quantity": 1, "weight_kg": 15}}, "field19_enabled": True})
+        result = validate_config({"rafts": {"ZK-CIW": {"quantity": 1, "weight_kg": 15, "capacity": 12}}, "field19_enabled": True})
+        self.assertTrue(result["field19_enabled"])
+        self.assertEqual(result["rafts"]["ZKCIW"]["capacity"], 12)
+
+    def test_creation_field19_uses_total_capacity_and_booked_pob(self):
+        result = build_creation_field19({"quantity": 2, "capacity": 56}, 21, 3)
+        self.assertEqual(result, {"DINGHIESNUMBER": "2", "DINGHIESCAPACITY": "56", "DINGHIESCOLOR": "YELLOW", "P": "024", "R": "VE", "S": "M", "J": "LF"})
+        with self.assertRaisesRegex(ValueError, "capacity"):
+            build_creation_field19({"quantity": 2}, 21, 3)
+        with self.assertRaisesRegex(ValueError, "POB"):
+            build_creation_field19({"quantity": 0}, 21, 0)
 
     @patch("app.sync.envision_apg_sync.apg_plan_get")
     def test_apg_loads_and_missing_station(self, get_plan):

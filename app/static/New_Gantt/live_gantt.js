@@ -141,6 +141,7 @@
   const seatBagTareKg = document.getElementById("seatBagTareKg");
   const jumpseatWeightKg = document.getElementById("jumpseatWeightKg");
   const raftSettingsRows = document.getElementById("raftSettingsRows");
+  const field19Enabled = document.getElementById("field19Enabled");
   const emkWeightKg = document.getElementById("emkWeightKg");
   const emkThresholdMinutes = document.getElementById("emkThresholdMinutes");
   let equipmentSettings = {};
@@ -6293,12 +6294,13 @@
       seatBagTareKg.value = Number(data.seat_bag_tare_kg ?? 7).toFixed(1);
       jumpseatWeightKg.value = Number(data.jumpseat_weight_kg ?? 86).toFixed(1);
       equipmentSettings = data.equipment || {};
+      field19Enabled.checked = Boolean(equipmentSettings.field19_enabled);
       emkWeightKg.value = equipmentSettings.emk_weight_kg ?? "";
       emkThresholdMinutes.value = equipmentSettings.emk_threshold_minutes ?? 120;
       const regs = new Set([...flights.map((f) => String(f.reg || "").toUpperCase().replace(/[^A-Z0-9]/g, "")), ...Object.keys(equipmentSettings.rafts || {})].filter(Boolean));
       raftSettingsRows.innerHTML = [...regs].sort().map((reg) => {
         const item = equipmentSettings.rafts?.[reg] || {};
-        return `<div class="cargo-field" data-raft-reg="${escapeHtml(reg)}"><strong>${escapeHtml(reg)}</strong><label>Raft quantity <input data-raft-quantity type="number" min="0" max="100" step="1" value="${item.quantity ?? ""}"></label><label>Weight per raft (kg) <input data-raft-weight type="number" min="0" step="0.1" value="${item.weight_kg ?? ""}"></label></div>`;
+        return `<div class="cargo-field" data-raft-reg="${escapeHtml(reg)}"><strong>${escapeHtml(reg)}</strong><label>Raft quantity <input data-raft-quantity type="number" min="0" max="100" step="1" value="${item.quantity ?? ""}"></label><label>Weight per raft (kg) <input data-raft-weight type="number" min="0" step="0.1" value="${item.weight_kg ?? ""}"></label><label>Total capacity (people) <input data-raft-capacity type="number" min="0" max="999" step="1" value="${item.capacity ?? ""}"></label></div>`;
       }).join("") || '<p>No aircraft registrations are currently on the board.</p>';
       freightSettingsDialog.showModal();
     } catch (err) { alert(err.message || String(err)); }
@@ -6311,12 +6313,13 @@
       raftSettingsRows.querySelectorAll("[data-raft-reg]").forEach((row) => {
         const quantity = row.querySelector("[data-raft-quantity]").value;
         const weight = row.querySelector("[data-raft-weight]").value;
-        if (quantity !== "" || weight !== "") {
+        const capacity = row.querySelector("[data-raft-capacity]").value;
+        if (quantity !== "" || weight !== "" || capacity !== "") {
           if (quantity === "" || weight === "") throw new Error(`Enter both raft quantity and weight for ${row.dataset.raftReg}.`);
-          rafts[row.dataset.raftReg] = { quantity: Number(quantity), weight_kg: Number(weight) };
+          rafts[row.dataset.raftReg] = { quantity: Number(quantity), weight_kg: Number(weight), capacity: capacity === "" ? null : Number(capacity) };
         }
       });
-      const equipment = { rafts, emk_weight_kg: emkWeightKg.value === "" ? null : Number(emkWeightKg.value), emk_threshold_minutes: Number(emkThresholdMinutes.value) };
+      const equipment = { rafts, field19_enabled: field19Enabled.checked, emk_weight_kg: emkWeightKg.value === "" ? null : Number(emkWeightKg.value), emk_threshold_minutes: Number(emkThresholdMinutes.value) };
       const resp = await fetch(freightSettingsUrl, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seat_bag_tare_kg: Number(seatBagTareKg.value), jumpseat_weight_kg: Number(jumpseatWeightKg.value), equipment }) });
       const data = await resp.json();
       if (!resp.ok || data.ok === false) throw new Error(data.error || "Unable to save settings");

@@ -31,7 +31,18 @@ def validate_config(value):
                 raise ValueError()
         except (ValueError, TypeError, KeyError):
             raise ValueError("Enter a valid raft quantity and weight for each aircraft")
-        rafts[key] = {"quantity": qty, "weight_kg": weight}
+        capacity = entry.get("capacity")
+        if capacity not in (None, ""):
+            try:
+                parsed_capacity = int(capacity)
+                if float(capacity) != parsed_capacity or not 0 <= parsed_capacity <= 999:
+                    raise ValueError()
+            except (ValueError, TypeError):
+                raise ValueError("Enter a whole-number total raft capacity between 0 and 999")
+            capacity = parsed_capacity
+        else:
+            capacity = None
+        rafts[key] = {"quantity": qty, "weight_kg": weight, "capacity": capacity}
     try:
         minutes = float(value.get("emk_threshold_minutes", 120))
         raw_weight = value.get("emk_weight_kg")
@@ -40,7 +51,12 @@ def validate_config(value):
             raise ValueError()
     except (ValueError, TypeError):
         raise ValueError("Enter a valid EMK weight and duration")
-    return {"rafts": rafts, "emk_weight_kg": weight, "emk_threshold_minutes": minutes}
+    enabled = value.get("field19_enabled", False)
+    if not isinstance(enabled, bool):
+        raise ValueError("Invalid Field 19 automatic creation setting")
+    if enabled and (not rafts or any(item["quantity"] and not item["capacity"] for item in rafts.values())):
+        raise ValueError("Enter total raft capacity for every configured aircraft before enabling Field 19.")
+    return {"rafts": rafts, "emk_weight_kg": weight, "emk_threshold_minutes": minutes, "field19_enabled": enabled}
 
 def _time(value):
     if not value: return None
