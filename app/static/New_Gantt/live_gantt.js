@@ -2901,7 +2901,7 @@
     ` : '<div class="muted">A cargo seat map is not available for this aircraft type.</div>';
     host.innerHTML = `
       <div class="cargo-editor-shell">
-        <div class="cargo-editor-panel"><strong>Automatic equipment</strong><p>${(() => { const loads = automaticEquipmentLoads(f); return loads ? (Object.entries(loads).map(([label, mass]) => `${escapeHtml(label)}: ${Number(mass).toFixed(1)} kg`).join(" ? ") || "No automatic equipment configured") : "EMK could not be calculated from the flight times."; })()}</p></div>
+        <div class="cargo-editor-panel"><strong>Automatic equipment</strong><p>${(() => { const loads = automaticEquipmentLoads(f); return loads ? (Object.entries(loads).map(([label, mass]) => `${escapeHtml(label)}: ${Number(mass).toFixed(1)} kg`).join(" | ") || "No automatic equipment configured") : "EMK could not be calculated from the flight times."; })()}</p></div>
         ${f.cargoAllocationStale ? `<div class="cargo-stale-warning"><div><strong>Out of date</strong><span>Cargo or seat-bag weights were updated on another device.</span></div><button type="button" class="btn btn-primary" data-refresh-saved-cargo>Refresh</button></div>` : ""}
         <div class="cargo-editor-panel" data-cargo-panel="${isTestLayout ? "test" : "freight"}">
           ${isTestLayout ? renderCargoTestPanel() : renderFreightPanel()}
