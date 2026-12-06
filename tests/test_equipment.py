@@ -1,9 +1,44 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
+from datetime import datetime, timezone
 from app.equipment import equipment_loads, validate_config
-from app.sync.envision_apg_sync import update_apg_plan_from_dcs_row, build_creation_field19, reconcile_field19, _apg_plan_is_filed
+from app.sync.envision_apg_sync import update_apg_plan_from_dcs_row, build_creation_field19, creation_field19_for_flight, reconcile_field19, _apg_plan_is_filed, LOCAL_TZ
 
 class EquipmentTests(unittest.TestCase):
+    def test_creation_pob_falls_back_to_crew_when_passenger_source_unavailable(self):
+        etd = datetime(2026, 12, 6, 22, tzinfo=timezone.utc)
+        day = etd.astimezone(LOCAL_TZ).date()
+        flight = {"id": 82255, "departurePlaceDescription": "CHC", "arrivalPlaceDescription": "AKL"}
+        db = MagicMock()
+        db.session.get.return_value = None
+        with patch("app.sync.envision_apg_sync.db", db), patch("app.equipment.read_config", return_value={}):
+            for row in (None, {"error": "DCS unavailable"}, {"dcs_linked": False, "pax_list": []}):
+                cache = {day: {} if row is None else {"82255": row}}
+                self.assertEqual(creation_field19_for_flight(flight, etd, 2, [], cache), {"P": "002"})
+            with self.assertRaisesRegex(ValueError, "POB"):
+                creation_field19_for_flight(flight, etd, 0, [], {day: {}})
+
+    def test_creation_pob_includes_passengers_when_available(self):
+        etd = datetime(2026, 12, 6, 22, tzinfo=timezone.utc)
+        day = etd.astimezone(LOCAL_TZ).date()
+        flight = {"id": 82255, "departurePlaceDescription": "CHC", "arrivalPlaceDescription": "AKL"}
+        db = MagicMock()
+        db.session.get.return_value = None
+        allocation = MagicMock()
+        allocation.query.filter_by.return_value.first.return_value = None
+        cache = {day: {"82255": {"dcs_linked": True, "pax_list": [{}, {}, {}]}}}
+        with patch("app.sync.envision_apg_sync.db", db), patch("app.equipment.read_config", return_value={}), patch("app.models.FlightCargoAllocation", allocation):
+            self.assertEqual(creation_field19_for_flight(flight, etd, 2, [], cache), {"P": "005"})
+
+    def test_creation_pob_falls_back_when_passenger_lookup_fails(self):
+        etd = datetime(2026, 12, 6, 22, tzinfo=timezone.utc)
+        flight = {"id": 82255, "departurePlaceDescription": "CHC", "arrivalPlaceDescription": "AKL"}
+        db = MagicMock()
+        db.session.get.return_value = None
+        with patch("app.sync.envision_apg_sync.db", db), patch("app.equipment.read_config", return_value={}), \
+             patch("app.views._enrich_rows_with_dcs", side_effect=RuntimeError("DCS unavailable")):
+            self.assertEqual(creation_field19_for_flight(flight, etd, 2, [], {}), {"P": "002"})
+
     def setUp(self):
         self.config = validate_config({"rafts": {"ZK-MCO": {"quantity": 2, "weight_kg": 20}, "ZK-CIW": {"quantity": 1, "weight_kg": 15}, "ZK-CIZ": {"quantity": 3, "weight_kg": 15}}, "emk_weight_kg": 8, "emk_threshold_minutes": 120})
         self.flight = {"flightRegistrationDescription": "ZK-MCO", "departurePlaceDescription": "NZCI", "arrivalPlaceDescription": "NZWN", "departureEstimate": "2026-12-01T12:00:00Z", "arrivalEstimate": "2026-12-01T14:00:00Z"}

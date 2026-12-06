@@ -2354,16 +2354,19 @@ def creation_field19_for_flight(f: dict, etd: datetime, crew_count: int, all_fli
             arrival = parse_iso(item.get("arrivalEstimate") or item.get("arrivalScheduled") or "")
             rows.append({"envision_flight_id": item.get("id"), "dep": str(item.get("departurePlaceDescription") or ""), "ades": str(item.get("arrivalPlaceDescription") or ""), "flight_number": str(item.get("flightNumberDescription") or ""), "reg": str(item.get("flightRegistrationDescription") or item.get("aircraftRegistration") or ""), "service_type": str(item.get("flightTypeDescription") or item.get("flightType") or ""), "std_nz": departure.astimezone(LOCAL_TZ), "sta_nz": arrival.astimezone(LOCAL_TZ) if arrival else None, "pax_list": [], "dcs_linked": False})
         rows.sort(key=lambda item: item["std_nz"])
-        _enrich_rows_with_dcs(rows, day)
-        _propagate_through_pax(rows)
-        _apply_charter_manifests(rows)
-        passenger_cache[day] = {str(item.get("envision_flight_id")): item for item in rows}
+        try:
+            _enrich_rows_with_dcs(rows, day)
+            _propagate_through_pax(rows)
+            _apply_charter_manifests(rows)
+            passenger_cache[day] = {str(item.get("envision_flight_id")): item for item in rows}
+        except Exception:
+            logging.warning("Unable to load passenger data for %s; Field 19 will use assigned crew counts", day, exc_info=True)
+            passenger_cache[day] = {}
     row = passenger_cache[day].get(str(f.get("id")))
-    if row is None:
-        raise ValueError("Flight is missing from the passenger data for the operating day.")
-    charter_source = row.get("charter_manifest_linked") and "charter" in row.get("service_type", "").lower()
-    if row.get("error") or not (row.get("dcs_linked") or charter_source):
-        raise ValueError("Passenger data for the POB tab is unavailable; cannot calculate POB.")
+    charter_source = row and row.get("charter_manifest_linked") and "charter" in row.get("service_type", "").lower()
+    if row is None or row.get("error") or not (row.get("dcs_linked") or charter_source):
+        logging.warning("Passenger data unavailable for flight %s; Field 19 POB defaults to assigned crew count %s", f.get("id"), crew_count)
+        return build_creation_field19(raft, 0, crew_count, is_cht=is_cht)
     passengers = row.get("pax_list") or []
     pax_count = len(passengers)
     jump = FlightCargoAllocation.query.filter_by(envision_flight_id=str(f.get("id"))).first()
