@@ -3664,6 +3664,9 @@ def api_dcs_push_to_apg():
     designator   = (data.get("designator") or "").strip().upper()
     flight_no    = (data.get("flight_number") or "").strip()
     preview_only = bool(data.get("preview_only"))
+    status_mode = data.get("status_mode", "boarded_flown")
+    if status_mode not in ("checked_in", "boarded_flown"):
+        return jsonify(ok=False, error="Invalid manifest passenger status."), 400
     pax_list     = data.get("pax_list") or []
     cargo_loads  = data.get("cargo_loads") or []
     seat_freight_loads = []
@@ -3860,6 +3863,7 @@ def api_dcs_push_to_apg():
                 reg=reg or "",
                 envision_flight_id=envision_flight_id,
                 pax_override=pax_list,
+                status_mode=status_mode,
             )
         except Exception as e:
             current_app.logger.exception(

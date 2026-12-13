@@ -369,6 +369,21 @@
     </form>
   </dialog>
 
+  <dialog id="apgManifestStatusDialog" class="flight-edit-dialog" aria-labelledby="apgManifestStatusTitle">
+    <form method="dialog" class="flight-edit-shell">
+      <header><h3 id="apgManifestStatusTitle">Choose manifest passenger status</h3><button class="btn btn-ghost" value="cancel">Close</button></header>
+      <div class="status-body">
+        <p>Select which passengers to include in the manifest sent to APG and the iPads.</p>
+        <p class="muted">Checked-in includes passengers currently checked in only. Boarded includes boarded and flown passengers.</p>
+      </div>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" value="cancel">Cancel</button>
+        <button class="btn btn-ghost" value="checked_in">Send Checked-in Status</button>
+        <button class="btn btn-primary" value="boarded_flown">Send Boarded Status</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="manifestPreviewDialog" class="flight-edit-dialog">
     <form method="dialog" class="flight-edit-shell">
       <header>
@@ -732,6 +747,6 @@
     </form>
   </dialog>
 
-  <script src="{{ url_for('static', filename='New_Gantt/live_gantt.js') }}?v=crew-apg-11"></script>
+  <script src="{{ url_for('static', filename='New_Gantt/live_gantt.js') }}?v=crew-apg-12"></script>
 </body>
 </html>

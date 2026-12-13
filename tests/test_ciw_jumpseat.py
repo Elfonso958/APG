@@ -18,6 +18,23 @@ class JumpseatTests(unittest.TestCase):
         with self.client.session_transaction() as session: session['apg_user_id'] = user.id
     def tearDown(self):
         db.session.remove(); db.drop_all(); self.ctx.pop()
+
+    @patch('app.routes.apg_upload_manifest_pdf', return_value={'data': {'doc_id': 'doc'}})
+    @patch('app.routes.generate_pdf_modern', return_value=b'pdf')
+    @patch('app.routes._build_manifest_html_and_ctx', return_value=('<html></html>', {}))
+    @patch('app.routes.update_apg_plan_from_dcs_row', return_value={})
+    @patch('app.routes.apg_login', return_value={'authorization': 'token'})
+    def test_submit_passes_manifest_status_to_uploaded_document(self, login, update, build, pdf, upload):
+        payload = {'apg_plan_id': 1, 'dep': 'WLG', 'date': '2026-12-01', 'designator': '3C', 'flight_number': '1', 'pax_list': []}
+        for mode in ('checked_in', 'boarded_flown'):
+            response = self.client.post('/api/dcs/push_to_apg', json={**payload, 'status_mode': mode})
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.get_json()['manifest_uploaded'])
+            self.assertEqual(build.call_args.kwargs['status_mode'], mode)
+        self.assertEqual(upload.call_count, 2)
+        response = self.client.post('/api/dcs/push_to_apg', json={**payload, 'status_mode': 'invalid'})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(update.call_count, 2)
     def test_sync_state_save_uses_one_read_and_leaves_unchanged_rows(self):
         import os, tempfile
         from sqlalchemy import event

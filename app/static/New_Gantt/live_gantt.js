@@ -79,6 +79,7 @@
 
   const btnPreviewManifest = document.getElementById("btnPreviewManifest");
   const manifestPreviewDialog = document.getElementById("manifestPreviewDialog");
+  const apgManifestStatusDialog = document.getElementById("apgManifestStatusDialog");
   const manifestPreviewStatus = document.getElementById("manifestPreviewStatus");
   const btnOpenManifestPreview = document.getElementById("btnOpenManifestPreview");
   const btnPaxList = document.getElementById("btnPaxList");
@@ -5326,6 +5327,13 @@
     if (f.apgCargoLoading) {
       throw new Error("APG cargo stations are still loading. Please wait a moment and try again.");
     }
+    if (!apgManifestStatusDialog) throw new Error("Manifest status selection is unavailable. Please refresh and try again.");
+    const statusMode = await new Promise((resolve) => {
+      apgManifestStatusDialog.returnValue = "cancel";
+      apgManifestStatusDialog.addEventListener("close", () => resolve(apgManifestStatusDialog.returnValue), { once: true });
+      apgManifestStatusDialog.showModal();
+    });
+    if (!["checked_in", "boarded_flown"].includes(statusMode)) return;
     const cargoRows = Array.isArray(f.apgCargoAllocations) ? f.apgCargoAllocations : [];
     const atrRowCargoRows = atrRowFreightRowsForSubmit(f);
     const cargoLoadRows = cargoRows.concat(atrRowCargoRows);
@@ -5357,6 +5365,7 @@
       flight_number: numberOnly,
       envision_flight_id: f.envision_flight_id || null,
       preview_only: false,
+      status_mode: statusMode,
       pax_list: f.pax_list || [],
       cargo_loads: cargoLoadRows.map((row) => ({
         label: row.label,
@@ -5398,6 +5407,7 @@
       cacheCargoAllocationsForFlight(f);
       const modalLines = [
         `Flight ${payload.designator}${payload.flight_number} submitted to APG route ${payload.apg_plan_id}.`,
+        `Manifest: ${statusMode === "checked_in" ? "checked-in passengers only" : "boarded and flown passengers"}.`,
       ];
       const totals = cargoTotalsForFlight(f);
       modalLines.push(`Baggage allocated: ${totals.baggageTotal.toFixed(1)} kg of ${dcsBaggage.toFixed(1)} kg.`);
