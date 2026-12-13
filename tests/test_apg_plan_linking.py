@@ -12,10 +12,29 @@ from app.sync.envision_apg_sync import (
     build_existing_plan_index,
     update_envision_eta_after_apg_filing,
     apg_get_plan_list,
+    apply_creation_reserve_fuel,
 )
 
 
 class ApgPlanLinkingTests(unittest.TestCase):
+    def test_saab_creation_fuel_only_changes_requested_fields(self):
+        aircraft = {"definition": {"aircraftType": {"icao": "SF34"}}, "massAndBalance": {"units": {"mass": "kg"}}}
+        payload = {"reserveFuel": {"taxiFuel": 60}}
+        apply_creation_reserve_fuel(payload, aircraft)
+        self.assertEqual(payload["reserveFuel"], {"taxiFuel": 60, "approachFuel": 45, "missedApproachFuel": 45})
+        existing = {"id": 123}
+        apply_creation_reserve_fuel(existing, aircraft)
+        self.assertEqual(existing, {"id": 123})
+        other = {}
+        apply_creation_reserve_fuel(other, {"definition": {"aircraftType": {"icao": "AT72"}}})
+        self.assertEqual(other, {})
+
+    def test_creation_rejects_unverified_aircraft_type_or_saab_units(self):
+        with self.assertRaises(ValueError):
+            apply_creation_reserve_fuel({}, {})
+        with self.assertRaises(ValueError):
+            apply_creation_reserve_fuel({}, {"definition": {"aircraftType": {"icao": "SF34"}}, "massAndBalance": {"units": {"mass": "lb"}}})
+
     def test_presence_fallback_only_when_status_lookup_fails(self):
         start = datetime(2026, 12, 1, tzinfo=timezone.utc)
         end = datetime(2026, 12, 4, tzinfo=timezone.utc)

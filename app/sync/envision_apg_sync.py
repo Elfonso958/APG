@@ -1936,6 +1936,23 @@ def choose_apg_aircraft_id_for_flight(envision_flight: dict) -> Optional[int]:
     except Exception:
         return None
 
+
+def apply_creation_reserve_fuel(payload: dict, aircraft: dict) -> None:
+    """Set Saab reserves on new plans, using the aircraft's configured mass unit."""
+    if payload.get("id") is not None:
+        return
+    definition = aircraft.get("definition") or {}
+    aircraft_type = definition.get("aircraftType") or {}
+    icao = str(aircraft_type.get("icao") or "").strip().upper()
+    if not icao:
+        raise ValueError("APG aircraft type is unavailable; cannot determine creation fuel settings.")
+    if icao != "SF34":
+        return
+    units = (aircraft.get("massAndBalance") or {}).get("units") or {}
+    if str(units.get("mass") or "").strip().lower() != "kg":
+        raise ValueError("Saab aircraft mass units are not confirmed as kg; cannot set 45 kg fuel reserves.")
+    payload["reserveFuel"] = {**(payload.get("reserveFuel") or {}), "approachFuel": 45, "missedApproachFuel": 45}
+
 def _coerce_utc(dtish: Optional[Union[str, datetime]]) -> Optional[datetime]:
     """Parse an ISO string or datetime into an aware UTC datetime."""
     if not dtish:
@@ -2794,6 +2811,7 @@ def main(
 
     # Passenger rows are fetched only when a new plan is needed and reused per day.
     creation_passenger_cache = {}
+    creation_aircraft_cache = {}
     from ..equipment import read_config
     sync_config = db.session.get(AppConfig, 1)
     field19_enabled = bool(read_config(sync_config.equipment_config_json if sync_config else None).get("field19_enabled", False))
@@ -3058,6 +3076,11 @@ def main(
             crew_count = int(bool(pic_name or pic_empno)) + int(bool(fo_name or fo_empno)) + len(cc_list or [])
             return creation_field19_for_flight(f, effective_eobt, crew_count, flights, creation_passenger_cache)
 
+        def _prepare_creation_fuel(create_payload):
+            if aircraft_id not in creation_aircraft_cache:
+                creation_aircraft_cache[aircraft_id] = apg_aircraft_get(apg_bearer, aircraft_id)
+            apply_creation_reserve_fuel(create_payload, creation_aircraft_cache[aircraft_id])
+
         # inner push with 401-refresh and special error handling
         def _push(_payload: dict, event_result: str, reason_text: Optional[str]) -> Optional[dict]:
             nonlocal apg_bearer, apg_refresh_token, warnings_total, created, skipped, cache, core
@@ -3074,6 +3097,7 @@ def main(
                         logging.error("APG plan/edit denied on update id=%s â€” retrying as CREATE (drop id)â€¦", bad_id)
                         create_payload = dict(_payload); create_payload.pop("id", None)
                         try:
+                            _prepare_creation_fuel(create_payload)
                             if field19_enabled:
                                 create_payload["field19"] = _creation_field19()
                             res = apg_plan_edit(apg_bearer, create_payload)
@@ -3168,6 +3192,7 @@ def main(
                     logging.error("APG HTTP 403 on update id=%s â€” retrying as CREATE (drop id)â€¦", bad_id)
                     create_payload = dict(_payload); create_payload.pop("id", None)
                     try:
+                        _prepare_creation_fuel(create_payload)
                         if field19_enabled:
                             create_payload["field19"] = _creation_field19()
                         res = apg_plan_edit(apg_bearer, create_payload)
@@ -3327,13 +3352,14 @@ def main(
         else:
             payload.pop("id", None)
             try:
+                _prepare_creation_fuel(payload)
                 if field19_enabled:
                     payload["field19"] = _creation_field19()
                     logging.info("Flight %s Field 19 on creation: %s", fid, payload["field19"])
             except Exception as exc:
                 skipped += 1
-                logging.warning("Cannot create flight %s with Field 19: %s", fid, exc)
-                _emit_flight_event(**base_evt, result="failed", reason=f"Field 19 not prepared: {exc}", warnings=None)
+                logging.warning("Cannot prepare flight %s for creation: %s", fid, exc)
+                _emit_flight_event(**base_evt, result="failed", reason=f"Flight creation not prepared: {exc}", warnings=None)
                 continue
             creation_reason = "Field 19: " + "; ".join(f"{key}: {value}" for key, value in payload["field19"].items()) if field19_enabled else None
             res = _push(payload, event_result="created", reason_text=creation_reason)
