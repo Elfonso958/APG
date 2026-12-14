@@ -2160,6 +2160,9 @@ body[data-theme="dark"] .wb-inline-status.is-over {
   display: none;
 }
 
+.fp-status-loading { display: inline-flex; align-items: center; gap: 6px; }
+.fp-status-spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spinner-rot .7s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .fp-status-spinner { animation: none; } }
 .board-spinner-wheel {
   width: 34px;
   height: 34px;

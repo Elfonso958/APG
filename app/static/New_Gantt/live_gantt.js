@@ -4038,8 +4038,7 @@
     const defectTotal = Number.isFinite(Number(f.defect_total)) ? Number(f.defect_total) : defectCount;
 
     const apgPlanId = getApgPlanId(f.apg_plan_id);
-    const planStatus = String(f.apg_plan_status || "unknown").trim().toLowerCase();
-    const planStatusLabel = ({ draft: "Draft", active: "Active", historic: "Historic", closed: "Closed" })[planStatus] || "Unknown";
+    const planStatusLoading = '<span class="fp-status-loading" role="status"><span class="fp-status-spinner" aria-hidden="true"></span>Loading</span>';
     const apgLinkedHtml = f.apg_presence_pending
       ? '<span title="Checking APG for this flight">Checking APG?</span>'
       : apgPlanId
@@ -4058,7 +4057,7 @@
           <div class="card-sub">${f.dep || ""} -> ${f.ades || ""} | ${f.reg || "-"}</div>
           <div class="kv"><span>Type</span><strong>${f.service_type || f.flight_type || "-"}</strong></div>
           <div class="kv"><span>Status</span><strong>${f.flight_status || "-"}</strong></div>
-          <div class="kv"><span>FP Status</span><strong>${apgPlanId && f.envision_flight_id ? `<button class="detail-manual-link" type="button" data-flight-plan-history>${escapeHtml(planStatusLabel)}</button>` : (f.apg_presence_pending ? "Checking…" : "No plan")}</strong></div>
+          <div class="kv"><span>FP Status</span><strong>${apgPlanId && f.envision_flight_id ? `<button class="detail-manual-link" type="button" data-flight-plan-history>${planStatusLoading}</button>` : (f.apg_presence_pending ? planStatusLoading : "No plan")}</strong></div>
           <div class="kv"><span>Defects</span><strong title="Open defects ${defectCount}, total records ${defectTotal}">${defectCount} open</strong></div>
           <div class="kv">
             <span>Links</span>
@@ -4141,7 +4140,11 @@
       if (String(selectedFlight?.envision_flight_id) !== String(f.envision_flight_id) || getApgPlanId(selectedFlight?.apg_plan_id) !== getApgPlanId(f.apg_plan_id)) return;
       const button = detailList.querySelector("[data-flight-plan-history]");
       if (button) button.textContent = flightPlanStatus(data.plan || {});
-    } catch (_err) { /* Retain the status from the board; details can be retried. */ }
+    } catch (_err) {
+      if (String(selectedFlight?.envision_flight_id) !== String(f.envision_flight_id) || getApgPlanId(selectedFlight?.apg_plan_id) !== getApgPlanId(f.apg_plan_id)) return;
+      const button = detailList.querySelector("[data-flight-plan-history]");
+      if (button) button.textContent = "Unavailable";
+    }
   }
 
   async function openFlightPlanHistory(f) {
