@@ -9,6 +9,9 @@
   const signedInCrewCode = String(app.dataset.signedInCrewCode || "").trim().toUpperCase();
   const apgPushUrl = app.dataset.apgPushUrl;
   const apgPlanUrlTemplate = app.dataset.apgPlanUrlTemplate;
+  const apgHistoryUrlTemplate = app.dataset.apgHistoryUrlTemplate;
+  const flightPlanHistoryDialog = document.getElementById("flightPlanHistoryDialog");
+  const flightPlanHistoryBody = document.getElementById("flightPlanHistoryBody");
   const apgCargoSummaryUrlTemplate = app.dataset.apgCargoSummaryUrlTemplate;
   const apgResetUrl = app.dataset.apgResetUrl;
   const manualApgLinkUrlTemplate = app.dataset.manualApgLinkUrlTemplate || "";
@@ -4035,6 +4038,8 @@
     const defectTotal = Number.isFinite(Number(f.defect_total)) ? Number(f.defect_total) : defectCount;
 
     const apgPlanId = getApgPlanId(f.apg_plan_id);
+    const planStatus = String(f.apg_plan_status || "unknown").trim().toLowerCase();
+    const planStatusLabel = ({ draft: "Draft", active: "Active", historic: "Historic", closed: "Closed" })[planStatus] || "Unknown";
     const apgLinkedHtml = f.apg_presence_pending
       ? '<span title="Checking APG for this flight">Checking APG?</span>'
       : apgPlanId
@@ -4053,6 +4058,7 @@
           <div class="card-sub">${f.dep || ""} -> ${f.ades || ""} | ${f.reg || "-"}</div>
           <div class="kv"><span>Type</span><strong>${f.service_type || f.flight_type || "-"}</strong></div>
           <div class="kv"><span>Status</span><strong>${f.flight_status || "-"}</strong></div>
+          <div class="kv"><span>FP Status</span><strong>${apgPlanId && f.envision_flight_id ? `<button class="detail-manual-link" type="button" data-flight-plan-history>${escapeHtml(planStatusLabel)}</button>` : (f.apg_presence_pending ? "Checking…" : "No plan")}</strong></div>
           <div class="kv"><span>Defects</span><strong title="Open defects ${defectCount}, total records ${defectTotal}">${defectCount} open</strong></div>
           <div class="kv">
             <span>Links</span>
@@ -4100,6 +4106,71 @@
     populateDetailWeightBalance(f);
     detailList.querySelector("[data-manual-apg-link]")?.addEventListener("click", () => openManualApgLink(f));
     detailList.querySelector("[data-manual-dcs-link]")?.addEventListener("click", () => openManualDcsLink(f));
+    detailList.querySelector("[data-flight-plan-history]")?.addEventListener("click", () => openFlightPlanHistory(f));
+    if (apgPlanId && f.envision_flight_id) updateFlightPlanStatus(f);
+  }
+
+  const flightPlanSnapshots = new Map();
+  function flightPlanSnapshot(f) {
+    const id = getApgPlanId(f.apg_plan_id);
+    const key = `${id}:${f.envision_flight_id}`;
+    const cached = flightPlanSnapshots.get(key);
+    if (cached && Date.now() - cached.time < 30000) return cached.promise;
+    const url = apgHistoryUrlTemplate.replace("/0/", `/${id}/`).replace("__FLIGHT__", encodeURIComponent(String(f.envision_flight_id)));
+    const promise = fetch(url, { headers: { Accept: "application/json" } }).then(async (response) => {
+      if (!response.ok) throw new Error(`Request failed (${response.status}).`);
+      const data = await response.json();
+      if (!data.ok) throw new Error(data.error || "Unable to load flight plan history.");
+      return data;
+    }).catch((error) => { flightPlanSnapshots.delete(key); throw error; });
+    flightPlanSnapshots.set(key, { time: Date.now(), promise });
+    return promise;
+  }
+
+  function flightPlanStatus(plan) {
+    const delay = plan.delay;
+    if (delay === true || (delay !== null && delay !== "" && Number.isFinite(Number(delay)) && Number(delay) > 0)) return "Delayed";
+    const status = String(plan.status || "").toLowerCase();
+    return ({ draft: "Draft", active: "Active", historic: "Historic", closed: "Closed" })[status] || "Unknown";
+  }
+
+  async function updateFlightPlanStatus(f) {
+    if (!apgHistoryUrlTemplate) return;
+    try {
+      const data = await flightPlanSnapshot(f);
+      if (String(selectedFlight?.envision_flight_id) !== String(f.envision_flight_id) || getApgPlanId(selectedFlight?.apg_plan_id) !== getApgPlanId(f.apg_plan_id)) return;
+      const button = detailList.querySelector("[data-flight-plan-history]");
+      if (button) button.textContent = flightPlanStatus(data.plan || {});
+    } catch (_err) { /* Retain the status from the board; details can be retried. */ }
+  }
+
+  async function openFlightPlanHistory(f) {
+    if (!flightPlanHistoryDialog || !flightPlanHistoryBody || !apgHistoryUrlTemplate) return;
+    const id = getApgPlanId(f.apg_plan_id);
+    if (!id || !f.envision_flight_id) return;
+    flightPlanHistoryBody.textContent = "Loading flight plan and sync history…";
+    flightPlanHistoryDialog.showModal();
+    try {
+      const data = await flightPlanSnapshot(f);
+      const plan = data.plan || {};
+      const status = flightPlanStatus(plan);
+      const dateTime = (value) => {
+        if (!value) return "Not available";
+        const parsed = new Date(value);
+        return Number.isNaN(parsed.getTime()) ? String(value) : parsed.toLocaleString("en-NZ", { timeZone: "Pacific/Auckland", dateStyle: "medium", timeStyle: "short" }) + " NZ";
+      };
+      const events = Array.isArray(data.events) ? data.events : [];
+      const submission = data.delay_submission;
+      flightPlanHistoryBody.innerHTML = `<div class="kv"><span>APG status</span><strong>${escapeHtml(status)}</strong></div>
+        <div class="kv"><span>APG stage</span><strong>${escapeHtml(String(plan.stage || "Not available"))}</strong></div>
+        <div class="kv"><span>APG EOBT</span><strong>${escapeHtml(dateTime(plan.eobt))}</strong></div>
+        <div class="kv"><span>APG delay</span><strong>${escapeHtml(plan.delay == null ? "Not reported" : String(plan.delay))}</strong></div>
+        ${submission ? `<div class="kv"><span>Delay submission</span><strong>${escapeHtml(submission.state === "verified" ? "Acknowledged and EOBT verified" : "Review required")}</strong></div><div class="kv"><span>Requested EOBT</span><strong>${escapeHtml(dateTime(submission.target_eobt))}</strong></div>` : ""}
+        <h4>Sync history</h4><p class="muted">These are integration events, including failed attempts. APG's full message history is not available here.</p>
+        ${events.length ? events.map((event) => `<div class="detail-card"><strong>${escapeHtml(String(event.result || "Event"))}</strong> · ${escapeHtml(dateTime(event.time))}<p>${escapeHtml(String(event.reason || "No details"))}</p>${event.warnings ? `<p>${escapeHtml(String(event.warnings))}</p>` : ""}</div>`).join("") : '<p class="muted">No sync history recorded for this flight.</p>'}`;
+    } catch (err) {
+      flightPlanHistoryBody.textContent = err.message || "Unable to load flight plan history.";
+    }
   }
 
   function manualApgLinkUrl(f) {

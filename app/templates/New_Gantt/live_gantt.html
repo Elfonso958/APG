@@ -25,6 +25,7 @@
        data-api-url="{{ url_for('ui.api_dcs_gantt_data') }}"
        data-apg-push-url="{{ url_for('api.api_dcs_push_to_apg') }}"
        data-apg-plan-url-template="{{ url_for('api.api_apg_plan_get', plan_id=0) }}"
+       data-apg-history-url-template="{{ url_for('ui.dcs_flight_plan_history', plan_id=0, flight_id='__FLIGHT__') }}"
        data-apg-cargo-summary-url-template="{{ url_for('api.api_apg_plan_cargo_summary', plan_id=0) }}"
        data-apg-reset-url="{{ url_for('api.api_apg_reset_passengers') }}"
        data-manual-apg-link-url-template="{{ url_for('api.api_dcs_manual_apg_link', envision_flight_id='__FLIGHT__') }}"
@@ -283,6 +284,14 @@
           <tbody id="charterManifestTbody"></tbody>
         </table>
       </div>
+    </form>
+  </dialog>
+
+  <dialog id="flightPlanHistoryDialog" class="status-dialog" aria-labelledby="flightPlanHistoryTitle">
+    <form method="dialog" class="status-shell">
+      <header><h3 id="flightPlanHistoryTitle">Flight plan status and history</h3><button class="btn btn-ghost" value="cancel">Close</button></header>
+      <div id="flightPlanHistoryBody" class="status-body" aria-live="polite"></div>
+      <div class="status-actions"><button class="btn btn-primary" value="close">Close</button></div>
     </form>
   </dialog>
 
@@ -747,6 +756,6 @@
     </form>
   </dialog>
 
-  <script src="{{ url_for('static', filename='New_Gantt/live_gantt.js') }}?v=crew-apg-13"></script>
+  <script src="{{ url_for('static', filename='New_Gantt/live_gantt.js') }}?v=crew-apg-14"></script>
 </body>
 </html>

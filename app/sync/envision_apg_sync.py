@@ -1526,6 +1526,98 @@ def _apg_plan_is_filed(plan: dict) -> bool:
     return any("filed" in value or value == "active" for value in values)
 
 
+def build_filed_delay_message(plan: dict, flight: dict) -> Optional[dict]:
+    """Prepare a DLA candidate without transmitting it."""
+    if not isinstance(plan, dict) or not isinstance(flight, dict):
+        raise ValueError("APG plan and Envision flight are required")
+    if str(plan.get("stage") or "").strip().lower() != "filed_nonecnl" or flight.get("departureActual") or flight.get("departureTakeOff") or flight.get("arrivalActual") or flight.get("arrivalLanded"):
+        return None
+    estimate = flight.get("departureEstimate")
+    if not estimate:
+        return None
+    try:
+        current = _coerce_utc(plan.get("eobt"))
+        requested = _coerce_utc(estimate)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError("Unable to parse departure times") from exc
+    if current is None or requested is None:
+        raise ValueError("APG EOBT is required")
+    current = current.replace(second=0, microsecond=0)
+    requested = requested.replace(second=0, microsecond=0)
+    if requested <= current:
+        return None
+    plan_id = _plan_id_from_row(plan)
+    if plan_id is None:
+        raise ValueError("APG plan ID is required")
+    return {"id": str(plan_id), "cmd": "DLA", "dof": requested.strftime("%y%m%d"), "eobt": requested.strftime("%H%M")}
+
+
+def send_filed_delay_once(bearer: str, plan: dict, flight: dict) -> tuple[str, str]:
+    """Submit at most one DLA per verified plan state; hold uncertain outcomes."""
+    from ..models import ApgDelayMessage
+    from sqlalchemy.exc import IntegrityError
+    message = build_filed_delay_message(plan, flight)
+    if not message:
+        return "unchanged", "No later filed-plan EOBT to send."
+    plan_id = int(message["id"])
+    flight_id = str(flight.get("id") or "")
+    if not flight_id:
+        raise ValueError("Envision flight ID is required")
+    target = _coerce_utc(flight["departureEstimate"]).replace(second=0, microsecond=0).isoformat()
+    row = ApgDelayMessage.query.filter_by(apg_plan_id=plan_id).first()
+    if row:
+        if row.envision_flight_id != flight_id or row.state != "verified":
+            return "review", "Previous delay submission requires review before another can be sent."
+        if row.target_eobt == target:
+            return "verified", "Delay was already sent and verified."
+        previous_target = _coerce_utc(row.target_eobt)
+        actual_eobt = _coerce_utc(plan.get("eobt"))
+        if not actual_eobt or actual_eobt < previous_target:
+            return "review", "Previous submitted EOBT is not reflected in APG; review required."
+        changed = ApgDelayMessage.query.filter_by(id=row.id, state="verified", target_eobt=row.target_eobt).update(
+            {"state": "sending", "target_eobt": target, "response_json": None, "updated_at": datetime.utcnow()}, synchronize_session=False)
+        if not changed:
+            db.session.rollback()
+            return "review", "A delay submission is already being processed."
+    else:
+        db.session.add(ApgDelayMessage(apg_plan_id=plan_id, envision_flight_id=flight_id, target_eobt=target, state="sending"))
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return "review", "A delay submission is already being processed."
+
+    # Commit the claim before contacting APG: a crash or timeout must never
+    # automatically cause a duplicate operational message.
+    row = ApgDelayMessage.query.filter_by(apg_plan_id=plan_id).one()
+    try:
+        response = requests.post(f"{APG_BASE.rstrip('/')}/plan/message", headers=apg_headers(bearer), json=message, timeout=60)
+        response.raise_for_status()
+        result = response.json()
+        row.response_json = json.dumps(result, default=str)[:12000]
+        status = result.get("status") or {}
+        data = result.get("data") or {}
+        if not status.get("success") or str(data.get("response") or "").upper() != "ACK":
+            row.state = "review"
+            detail = "APG did not return an unambiguous ACK; review the message in APG."
+        else:
+            refreshed = apg_plan_get_details(bearer, plan_id)
+            actual = _coerce_utc(refreshed.get("eobt"))
+            if actual and actual.replace(second=0, microsecond=0) == _coerce_utc(target):
+                row.state = "verified"
+                detail = "APG acknowledged the DLA and the updated EOBT was verified."
+            else:
+                row.state = "review"
+                detail = "APG acknowledged the DLA but the updated EOBT could not be verified."
+    except Exception as exc:
+        row.state = "review"
+        detail = f"Delay outcome is uncertain ({type(exc).__name__}); review APG before retrying."
+        logging.exception("APG delay submission requires review for plan %s", plan_id)
+    row.updated_at = datetime.utcnow()
+    db.session.commit()
+    return row.state, detail
+
+
 def _apg_plan_eet(plan: dict) -> Optional[int]:
     """Return EET from APG plan/get data, including common nested response shapes."""
     if not isinstance(plan, dict):
@@ -3309,6 +3401,33 @@ def main(
                     "Could not update Envision ETA from filed APG plan %s for flight %s.",
                     plan_id_to_update, fid,
                 )
+
+        if plan_id_to_update is not None and existing_plan is None:
+            skipped += 1
+            _emit_flight_event(**base_evt, result="failed", reason="APG plan could not be checked; update held for review", warnings=None)
+            continue
+
+        if existing_plan is not None and _apg_plan_is_filed(existing_plan):
+            if prev_apg_id is None or int(prev_apg_id) != int(plan_id_to_update):
+                skipped += 1
+                _emit_flight_event(**base_evt, result="failed", reason="Filed plan has no confirmed saved flight association; delay held for review", warnings=None)
+                continue
+            actual_key = _plan_key_from_apg_row(existing_plan)
+            if _plan_id_from_row(existing_plan) != int(plan_id_to_update) or not actual_key or actual_key[:3] != key[:3]:
+                skipped += 1
+                _emit_flight_event(**base_evt, result="failed", reason="Filed APG plan identity or route does not match; delay held for review", warnings=None)
+                continue
+            try:
+                delay_state, delay_detail = send_filed_delay_once(apg_bearer, existing_plan, f)
+            except Exception:
+                logging.exception("Unable to prepare APG delay for flight %s", fid)
+                delay_state, delay_detail = "review", "Unable to prepare or record APG delay; review required."
+            if delay_state == "review":
+                warnings_total += 1
+            else:
+                skipped += 1
+            _emit_flight_event(**base_evt, result="updated" if delay_state == "verified" else ("failed" if delay_state == "review" else "skipped"), reason=delay_detail, warnings=None)
+            continue
 
         # Check the actual APG values on every run: booked POB and raft
         # settings can change without changing the crew/ETD fingerprint.

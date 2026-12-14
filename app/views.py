@@ -1,7 +1,7 @@
 ﻿from flask import Blueprint, render_template, request, redirect, jsonify, flash, current_app,send_file, abort, url_for, make_response
 from datetime import date, datetime, time, timezone, timedelta
 from flask import session
-from .models import SyncRun, SyncFlightLog, AppConfig, CharterManifest, CharterBrief, CharterRequest, CharterHandlingRequest, CharterHandlingEvent, CharterChecklistItem, CharterChecklistEvidence, AppUser, EmailSettings, PowerBiApiKey, ManualDcsFlightLink, AirportHandlingProvider, OrganisationChart, OrganisationChartNode, OrganisationChartGroup
+from .models import SyncRun, SyncFlightLog, ApgDelayMessage, AppConfig, CharterManifest, CharterBrief, CharterRequest, CharterHandlingRequest, CharterHandlingEvent, CharterChecklistItem, CharterChecklistEvidence, AppUser, EmailSettings, PowerBiApiKey, ManualDcsFlightLink, AirportHandlingProvider, OrganisationChart, OrganisationChartNode, OrganisationChartGroup
 from .airport_handling import AIRPORT_HANDLERS, DEFAULT_CATERING_SERVICES, handlers_for_airports
 from .charter_amendments import EDITABLE_SECTOR_FIELDS, change_history, pending_change, approved_amendment, snapshot as charter_snapshot, changes_from, decorate_sector_changes
 from .charter_email import charter_email_context, charter_email_text
@@ -52,6 +52,7 @@ from .sync.envision_apg_sync import (
     attach_apg_presence_to_rows, # APG plan presence
     apg_login,                   #add
     apg_get_plan_list,           #add
+    apg_plan_get_details,
     APG_EMAIL,                   #add
     APG_PASSWORD,                #add
     envision_get_flight_times,
@@ -3985,6 +3986,25 @@ def _fetch_gantt_flights(start_utc, end_utc):
         token = envision_authenticate()["token"]
         flights = envision_get_flights(token, start_utc, end_utc)
     return token, flights or []
+
+
+@ui_bp.get("/api/dcs/flight-plan-history/<int:plan_id>/<string:flight_id>")
+@_permission_required("live_gantt")
+def dcs_flight_plan_history(plan_id, flight_id):
+    """Return current APG details and this flight's local sync log."""
+    try:
+        plan = apg_plan_get_details(apg_login(APG_EMAIL, APG_PASSWORD)["authorization"], plan_id)
+    except Exception:
+        current_app.logger.exception("Unable to load APG flight plan history")
+        return jsonify(ok=False, error="Unable to load the APG flight plan. Please try again."), 502
+    events = (SyncFlightLog.query.filter_by(envision_flight_id=flight_id)
+              .order_by(SyncFlightLog.created_at.desc(), SyncFlightLog.id.desc()).limit(50).all())
+    delay = ApgDelayMessage.query.filter_by(apg_plan_id=plan_id, envision_flight_id=flight_id).first()
+    return jsonify(ok=True, plan={key: plan.get(key) for key in ("id", "status", "stage", "eobt", "delay", "updated_at")},
+                   delay_submission={"state": delay.state, "target_eobt": delay.target_eobt, "updated_at": delay.updated_at.isoformat() + "Z"} if delay else None,
+                   events=[{"time": row.created_at.isoformat() + "Z" if row.created_at else None,
+                            "result": row.result, "reason": row.reason, "warnings": row.warnings,
+                            "eobt": row.eobt.isoformat() + "Z" if row.eobt else None} for row in events])
 
 
 @ui_bp.get("/api/dcs/gantt_data")

@@ -130,6 +130,18 @@ class CharterBrief(db.Model):
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
+class ApgDelayMessage(db.Model):
+    __tablename__ = "apg_delay_messages"
+    id = db.Column(db.Integer, primary_key=True)
+    apg_plan_id = db.Column(db.Integer, nullable=False, unique=True, index=True)
+    envision_flight_id = db.Column(db.String(32), nullable=False, index=True)
+    target_eobt = db.Column(db.String(32), nullable=False)
+    state = db.Column(db.String(24), nullable=False)
+    response_json = db.Column(db.Text)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+
 class CharterRequest(db.Model):
     """Commercial charter request awaiting Operations approval and Envision creation."""
     __tablename__ = "charter_requests"
