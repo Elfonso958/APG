@@ -31,12 +31,14 @@ class FlightPlanHistoryTests(unittest.TestCase):
         self.ctx.pop()
 
     @patch('app.views.apg_plan_get_details', return_value={'id': '123', 'status': 'active', 'stage': 'filed_nonecnl', 'eobt': '2026-12-15T19:30:00Z', 'delay': None, 'owner': 'private'})
-    @patch('app.views.apg_login', return_value={'authorization': 'token'})
+    @patch('app.views.apg_api_login', autospec=True, return_value={'authorization': 'token'})
     def test_returns_plan_and_only_selected_flight_events(self, login, get_plan):
         response = self.client.get('/api/dcs/flight-plan-history/123/42')
         self.assertEqual(response.status_code, 200)
         data = response.get_json()
         self.assertEqual(data['plan']['status'], 'active')
+        login.assert_called_once()
+        get_plan.assert_called_once_with('token', 123)
         self.assertNotIn('owner', data['plan'])
         self.assertEqual([event['reason'] for event in data['events']], ['APG rejected update'])
 

@@ -50,7 +50,7 @@ from .sync.envision_apg_sync import (
     get_envision_environment,
     set_envision_environment,
     attach_apg_presence_to_rows, # APG plan presence
-    apg_login,                   #add
+    apg_login as apg_api_login,
     apg_get_plan_list,           #add
     apg_plan_get_details,
     APG_EMAIL,                   #add
@@ -2252,7 +2252,7 @@ def dcs_from_envision_page_old():
     # 🔹 APG /plan/list debug – for diagnostics panel
     if request.args.get("apg_debug") == "1":
         try:
-            apg_auth = apg_login(APG_EMAIL, APG_PASSWORD)
+            apg_auth = apg_api_login(APG_EMAIL, APG_PASSWORD)
             apg_bearer = apg_auth["authorization"]
             apg_plans = apg_get_plan_list(apg_bearer, page_size=50, after=None)
 
@@ -3993,7 +3993,7 @@ def _fetch_gantt_flights(start_utc, end_utc):
 def dcs_flight_plan_history(plan_id, flight_id):
     """Return current APG details and this flight's local sync log."""
     try:
-        plan = apg_plan_get_details(apg_login(APG_EMAIL, APG_PASSWORD)["authorization"], plan_id)
+        plan = apg_plan_get_details(apg_api_login(APG_EMAIL, APG_PASSWORD)["authorization"], plan_id)
     except Exception:
         current_app.logger.exception("Unable to load APG flight plan history")
         return jsonify(ok=False, error="Unable to load the APG flight plan. Please try again."), 502
