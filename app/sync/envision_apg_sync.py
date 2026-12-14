@@ -2015,6 +2015,13 @@ def apg_get_plan_list(bearer: str, status: Optional[str] = None, page_size: int 
 # ===========================
 # Envision API
 # ===========================
+def invalidate_envision_token(token: str) -> None:
+    """Discard only the rejected token, preserving any newer concurrent login."""
+    with _ENVISION_AUTH_LOCK:
+        if _ENVISION_AUTH_CACHE.get("token") == token:
+            _ENVISION_AUTH_CACHE.update(token=None, refreshToken=None, expires_at=0.0, cache_key=None)
+
+
 def envision_authenticate() -> Dict[str, str]:
     base = ENVISION_BASE.rstrip("/")
     cache_key = (

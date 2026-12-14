@@ -41,6 +41,7 @@ def _nz_today() -> date:
 
 from .sync.envision_apg_sync import (
     envision_authenticate,
+    invalidate_envision_token,
     envision_authenticate_with_credentials,
     envision_get_flights,
     ENVISION_BASE,               # diagnostics
@@ -3972,6 +3973,20 @@ def crew_briefing_service_worker():
     return response
 
 
+def _fetch_gantt_flights(start_utc, end_utc):
+    token = envision_authenticate()["token"]
+    try:
+        flights = envision_get_flights(token, start_utc, end_utc)
+    except requests.HTTPError as exc:
+        if exc.response is None or exc.response.status_code != 401:
+            raise
+        current_app.logger.warning("Envision rejected the flight board token; authenticating again")
+        invalidate_envision_token(token)
+        token = envision_authenticate()["token"]
+        flights = envision_get_flights(token, start_utc, end_utc)
+    return token, flights or []
+
+
 @ui_bp.get("/api/dcs/gantt_data")
 @_any_permission_required("live_gantt", "crew_briefing")
 def api_dcs_gantt_data():
@@ -4008,9 +4023,7 @@ def api_dcs_gantt_data():
 
     if not cache_hit:
         try:
-            auth = envision_authenticate()
-            token = auth["token"]
-            env_flights = envision_get_flights(token, start_utc, end_utc) or []
+            token, env_flights = _fetch_gantt_flights(start_utc, end_utc)
             _ENVISION_FLIGHT_CACHE[cache_key] = {"ts": _time.time(), "data": env_flights}
         except Exception as e:
             current_app.logger.exception("api_dcs_gantt_data: Envision error")

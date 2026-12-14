@@ -4915,6 +4915,17 @@
   }
 
   let apgPresenceRetryTimer = null;
+  async function fetchFlightBoard(url) {
+    let response = await fetch(url, { headers: { Accept: "application/json" } });
+    if ([502, 503, 504].includes(response.status)) {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      response = await fetch(url, { headers: { Accept: "application/json" } });
+    }
+    if (response.redirected && new URL(response.url).pathname.includes("/account/login")) {
+      throw new Error("Your session has expired. Please sign in again and reload the flight board.");
+    }
+    return response;
+  }
   async function loadData(opts = {}) {
     const showSpinner = opts.showSpinner !== false;
     const forceRefresh = opts.force === true;
@@ -4939,7 +4950,7 @@
     if (showSpinner) setBoardLoading(true);
     try {
       regDefectsCache.clear();
-      const responses = await Promise.all(urls.map((u) => fetch(u, { headers: { Accept: "application/json" } })));
+      const responses = await Promise.all(urls.map(fetchFlightBoard));
       const payloads = await Promise.all(responses.map(async (resp) => {
         const contentType = resp.headers.get("content-type") || "";
         if (!contentType.includes("application/json")) {
