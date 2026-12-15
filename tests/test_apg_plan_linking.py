@@ -13,10 +13,23 @@ from app.sync.envision_apg_sync import (
     update_envision_eta_after_apg_filing,
     apg_get_plan_list,
     apply_creation_reserve_fuel,
+    _cancelled_plan_can_be_replaced,
 )
 
 
 class ApgPlanLinkingTests(unittest.TestCase):
+    def test_recreate_only_after_confirmed_cancelled_plan_with_no_duplicate(self):
+        key = ('CVA704', 'NZAA', 'NZWU', '2026-12-15T19:30Z')
+        plan = {'id': '4992406', 'stage': 'cancelled', 'flight_no': 'CVA704', 'adep': 'NZAA', 'ades': 'NZWU', 'eobt': '2026-12-15T19:30:00Z'}
+        cache = {'81035': {'apg_id': 4992406}}
+        self.assertTrue(_cancelled_plan_can_be_replaced(plan, 4992406, '81035', key, cache, {}))
+        self.assertFalse(_cancelled_plan_can_be_replaced({**plan, 'stage': 'filed_nonecnl'}, 4992406, '81035', key, cache, {}))
+        self.assertFalse(_cancelled_plan_can_be_replaced({**plan, 'ades': 'NZWN'}, 4992406, '81035', key, cache, {}))
+        self.assertFalse(_cancelled_plan_can_be_replaced(plan, 4992406, '81035', key, {**cache, 'other': {'apg_id': 4992406}}, {}))
+        self.assertFalse(_cancelled_plan_can_be_replaced(plan, 4992406, '81035', key, cache, {key: 5000000}))
+        other_time = ('CVA704', 'NZAA', 'NZWU', '2026-12-15T23:30Z')
+        self.assertFalse(_cancelled_plan_can_be_replaced(plan, 4992406, '81035', key, cache, {other_time: 5000001}))
+
     def test_saab_creation_fuel_only_changes_requested_fields(self):
         aircraft = {"definition": {"aircraftType": {"icao": "SF34"}}, "massAndBalance": {"units": {"mass": "kg"}}}
         payload = {"reserveFuel": {"taxiFuel": 60}}

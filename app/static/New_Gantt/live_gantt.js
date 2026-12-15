@@ -4133,13 +4133,24 @@
     return ({ draft: "Draft", active: "Active", historic: "Historic", closed: "Closed" })[status] || "Unknown";
   }
 
+  function flightPlanDisplayStatus(plan, submission) {
+    const status = flightPlanStatus(plan);
+    if (!submission) return status;
+    const target = Date.parse(submission.target_eobt || "");
+    const eobt = Date.parse(plan.eobt || "");
+    const reflected = Number.isFinite(target) && Number.isFinite(eobt) && target === eobt;
+    if (submission.state === "verified" && reflected) return `${status} · Delayed`;
+    if (submission.state !== "verified") return `${status} · ${reflected ? "Delay review required" : "Delay pending review"}`;
+    return status;
+  }
+
   async function updateFlightPlanStatus(f) {
     if (!apgHistoryUrlTemplate) return;
     try {
       const data = await flightPlanSnapshot(f);
       if (String(selectedFlight?.envision_flight_id) !== String(f.envision_flight_id) || getApgPlanId(selectedFlight?.apg_plan_id) !== getApgPlanId(f.apg_plan_id)) return;
       const button = detailList.querySelector("[data-flight-plan-history]");
-      if (button) button.textContent = flightPlanStatus(data.plan || {});
+      if (button) button.textContent = flightPlanDisplayStatus(data.plan || {}, data.delay_submission);
     } catch (_err) {
       if (String(selectedFlight?.envision_flight_id) !== String(f.envision_flight_id) || getApgPlanId(selectedFlight?.apg_plan_id) !== getApgPlanId(f.apg_plan_id)) return;
       const button = detailList.querySelector("[data-flight-plan-history]");
@@ -4169,6 +4180,7 @@
         <div class="kv"><span>APG EOBT</span><strong>${escapeHtml(dateTime(plan.eobt))}</strong></div>
         <div class="kv"><span>APG delay</span><strong>${escapeHtml(plan.delay == null ? "Not reported" : String(plan.delay))}</strong></div>
         ${submission ? `<div class="kv"><span>Delay submission</span><strong>${escapeHtml(submission.state === "verified" ? "Acknowledged and EOBT verified" : "Review required")}</strong></div><div class="kv"><span>Requested EOBT</span><strong>${escapeHtml(dateTime(submission.target_eobt))}</strong></div>` : ""}
+        ${submission && submission.state !== "verified" ? '<p class="muted">APG shows the plan status separately from the delay message. Check the message outcome in APG before treating it as accepted.</p>' : ""}
         <h4>Sync history</h4><p class="muted">These are integration events, including failed attempts. APG's full message history is not available here.</p>
         ${events.length ? events.map((event) => `<div class="detail-card"><strong>${escapeHtml(String(event.result || "Event"))}</strong> · ${escapeHtml(dateTime(event.time))}<p>${escapeHtml(String(event.reason || "No details"))}</p>${event.warnings ? `<p>${escapeHtml(String(event.warnings))}</p>` : ""}</div>`).join("") : '<p class="muted">No sync history recorded for this flight.</p>'}`;
     } catch (err) {

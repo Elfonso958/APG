@@ -1971,6 +1971,29 @@ def _sync_plan_id_for_key(
     return best_id
 
 
+def _cancelled_plan_can_be_replaced(plan: dict, cached_id: int, flight_id: str,
+                                    key: tuple, cache: dict, existing_index: dict) -> bool:
+    """Permit recreation only for a verified cancelled plan with no possible replacement."""
+    if not isinstance(plan, dict) or str(plan.get("stage") or "").strip().lower() not in {"cancelled", "canceled"}:
+        return False
+    if _plan_id_from_row(plan) != int(cached_id):
+        return False
+    old_key = _plan_key_from_apg_row(plan)
+    if not old_key or old_key[:3] != key[:3]:
+        return False
+    old_dt, new_dt = _utc_min_dt_from_key(old_key[3]), _utc_min_dt_from_key(key[3])
+    if not old_dt or not new_dt or old_dt.astimezone(_get_local_tz()).date() != new_dt.astimezone(_get_local_tz()).date():
+        return False
+    owners = [str(fid) for fid, entry in cache.items() if isinstance(entry, dict) and str(entry.get("apg_id")) == str(cached_id)]
+    if owners != [str(flight_id)]:
+        return False
+    for candidate, candidate_id in existing_index.items():
+        candidate_dt = _utc_min_dt_from_key(candidate[3]) if candidate and len(candidate) > 3 else None
+        if candidate_id is not None and candidate[:3] == key[:3] and candidate_dt and candidate_dt.astimezone(_get_local_tz()).date() == new_dt.astimezone(_get_local_tz()).date():
+            return False
+    return True
+
+
 def _cached_plan_owner_is_unambiguous(cache: dict, fid: str, plan_id: int,
                                        index: dict) -> bool:
     """Reject a plan claimed by another cached flight unless this flight is
@@ -3367,13 +3390,19 @@ def main(
             logging.warning("APG plan %s has a conflicting cached owner for flight %s; manual review required", plan_id_presence, fid)
             _emit_flight_event(**base_evt, result="failed", reason="APG plan has a conflicting cached owner; manual review required", warnings=None)
             continue
+        replacing_cancelled_plan = False
         if plan_id_presence is None and prev_apg_id is not None:
-            # A missing or moved cached plan is not evidence that a new plan
-            # should be created; doing so could duplicate an operational plan.
-            skipped += 1
-            logging.warning("Cached APG plan %s does not match flight %s; manual review required", prev_apg_id, fid)
-            _emit_flight_event(**base_evt, result="failed", reason="Cached APG plan does not match; manual review required", warnings=None)
-            continue
+            try:
+                cached_plan = apg_plan_get_details(apg_bearer, int(prev_apg_id))
+                replacing_cancelled_plan = _cancelled_plan_can_be_replaced(cached_plan, int(prev_apg_id), fid, key, cache, existing_index)
+            except Exception:
+                logging.exception("Could not verify cached APG plan %s for flight %s", prev_apg_id, fid)
+            if not replacing_cancelled_plan:
+                skipped += 1
+                logging.warning("Cached APG plan %s does not match flight %s; manual review required", prev_apg_id, fid)
+                _emit_flight_event(**base_evt, result="failed", reason="Cached APG plan does not match; manual review required", warnings=None)
+                continue
+            logging.info("Cached APG plan %s is cancelled; creating a replacement for flight %s", prev_apg_id, fid)
 
         # Visible *now* means only what presence index says (not cache)
         visible_now = plan_id_presence is not None
@@ -3488,6 +3517,8 @@ def main(
                 _emit_flight_event(**base_evt, result="failed", reason=f"Flight creation not prepared: {exc}", warnings=None)
                 continue
             creation_reason = "Field 19: " + "; ".join(f"{key}: {value}" for key, value in payload["field19"].items()) if field19_enabled else None
+            if replacing_cancelled_plan:
+                creation_reason = f"Replaced cancelled APG plan {prev_apg_id}" + (f"; {creation_reason}" if creation_reason else "")
             res = _push(payload, event_result="created", reason_text=creation_reason)
             if res is not None:
                 logging.info(f"APG plan created for flight {f.get('id')} ({payload['flight_no']})")
