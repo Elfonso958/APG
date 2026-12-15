@@ -4786,11 +4786,9 @@ def _find_apg_plan_id_by_local_clock(
     return best_pid
 
 
-def _saved_closed_plan_matches_row(row: dict, saved_plan_id: int, plan: dict) -> bool:
-    """Verify a saved closed plan before displaying its link on the board."""
+def _saved_plan_matches_row(row: dict, saved_plan_id: int, plan: dict) -> bool:
+    """Verify a saved plan's identity, route and operating date."""
     if not isinstance(plan, dict) or _plan_id_from_row(plan) != saved_plan_id:
-        return False
-    if str(plan.get("stage") or "").lower() != "closed":
         return False
     plan_key = _plan_key_from_apg_row(plan)
     flight = normalize_flight_no((row.get("flight") or row.get("Flight") or "").strip())
@@ -4800,6 +4798,12 @@ def _saved_closed_plan_matches_row(row: dict, saved_plan_id: int, plan: dict) ->
         return False
     plan_time = _utc_min_dt_from_key(plan_key[3])
     return bool(plan_time and _find_apg_plan_id_by_local_clock(row, [(plan_time, saved_plan_id)]) == saved_plan_id)
+
+
+def _saved_closed_plan_matches_row(row: dict, saved_plan_id: int, plan: dict) -> bool:
+    """Verify a saved closed plan before displaying its link on the board."""
+    return (isinstance(plan, dict) and str(plan.get("stage") or "").lower() == "closed"
+            and _saved_plan_matches_row(row, saved_plan_id, plan))
 
 
 def attach_apg_presence_to_rows(
@@ -4893,6 +4897,15 @@ def attach_apg_presence_to_rows(
             if _saved_closed_plan_matches_row(r, saved_plan_id, closed_plan):
                 plan_id = saved_plan_id
                 plan_status_by_id[plan_id] = str(closed_plan.get("status") or closed_plan.get("stage") or "")
+            elif (isinstance(closed_plan, dict)
+                  and str(closed_plan.get("status") or "").lower() in {"draft", "active"}
+                  and str(closed_plan.get("stage") or "").lower() not in {"cancelled", "canceled", "closed"}
+                  and _saved_plan_matches_row(r, saved_plan_id, closed_plan)
+                  and _find_apg_plan_id_for_row(r, existing_index, existing_candidates_by3) is None):
+                # Newly created plans may not yet appear in the cached list.
+                # Verify the persisted ID directly; never replace another match.
+                plan_id = saved_plan_id
+                plan_status_by_id[plan_id] = str(closed_plan.get("status") or "")
         if plan_id is None:
             plan_id = _find_apg_plan_id_for_row(r, existing_index, existing_candidates_by3)
         if plan_id is None:

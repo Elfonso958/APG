@@ -112,6 +112,21 @@ class ApgPlanLinkingTests(unittest.TestCase):
         self.assertEqual(row["apg_plan_id"], 4973208)
         self.assertEqual(row["apg_plan_status"], "favourite")
 
+    def test_board_verifies_saved_new_draft_missing_from_plan_list(self):
+        row = {"envision_flight_id": 81035, "flight": "3C704", "dep": "AKL", "ades": "WAG", "std_utc": "2026-12-15T19:30:00+00:00"}
+        plan = {"id": "4994633", "flight_no": "CVA704", "adep": "NZAA", "ades": "NZWU", "eobt": "2026-12-15T19:30:00+00:00", "status": "draft", "stage": "draft"}
+        sync_model = MagicMock()
+        sync_model.query.filter.return_value.all.return_value = [MagicMock(envision_flight_id="81035", apg_id=4994633)]
+        manual_model = MagicMock()
+        manual_model.query.all.return_value = []
+        with patch("app.models.SyncFlightState", sync_model), patch("app.models.ManualApgFlightLink", manual_model), \
+             patch("app.sync.envision_apg_sync.apg_login", return_value={"authorization": "token"}), \
+             patch("app.sync.envision_apg_sync.build_existing_plan_index", return_value={}), \
+             patch("app.sync.envision_apg_sync.apg_plan_get_details", return_value=plan):
+            attach_apg_presence_to_rows([row], datetime(2026, 12, 15, tzinfo=timezone.utc), datetime(2026, 12, 17, tzinfo=timezone.utc))
+        self.assertEqual(row["apg_plan_id"], 4994633)
+        self.assertEqual(row["apg_plan_status"], "draft")
+
     def test_board_does_not_restore_duplicate_saved_plan(self):
         row = {"envision_flight_id": 80182, "flight": "3C532", "dep": "CHT", "ades": "WLG", "std_utc": "2026-11-26T19:45:00+00:00"}
         sync_model = MagicMock()
