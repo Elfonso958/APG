@@ -14,10 +14,26 @@ from app.sync.envision_apg_sync import (
     apg_get_plan_list,
     apply_creation_reserve_fuel,
     _cancelled_plan_can_be_replaced,
+    _saved_delayed_plan_matches,
 )
 
 
 class ApgPlanLinkingTests(unittest.TestCase):
+    def test_saved_plan_can_follow_large_delay_only_when_identity_unambiguous(self):
+        old = '2026-12-15T21:30:00Z'
+        key = ('CVA709', 'NZWU', 'NZAA', '2026-12-16T03:00Z')
+        plan = {'id': '4992495', 'stage': 'draft', 'status': 'draft', 'flight_no': 'CVA709', 'adep': 'NZWU', 'ades': 'NZAA', 'eobt': old}
+        core = {'flight_no': 'CVA709', 'adep': 'NZWU', 'ades': 'NZAA', 'eobt': old}
+        cache = {'81147': {'apg_id': 4992495, 'core': core}}
+        self.assertTrue(_saved_delayed_plan_matches(plan, 4992495, '81147', key, cache, {}))
+        self.assertFalse(_saved_delayed_plan_matches({**plan, 'stage': 'cancelled'}, 4992495, '81147', key, cache, {}))
+        self.assertFalse(_saved_delayed_plan_matches({**plan, 'ades': 'NZWN'}, 4992495, '81147', key, cache, {}))
+        self.assertFalse(_saved_delayed_plan_matches(plan, 4992495, '81147', key, {**cache, 'other': {'apg_id': 4992495}}, {}))
+        self.assertFalse(_saved_delayed_plan_matches(plan, 4992495, '81147', key, cache, {key: 5000000}))
+        other_day = (*key[:3], '2026-12-17T03:00Z')
+        self.assertFalse(_saved_delayed_plan_matches(plan, 4992495, '81147', other_day, cache, {}))
+        self.assertFalse(_saved_delayed_plan_matches(plan, 4992495, '81147', key, {'81147': {'apg_id': 4992495, 'core': {**core, 'eobt': '2026-12-15T18:00:00Z'}}}, {}))
+
     def test_recreate_only_after_confirmed_cancelled_plan_with_no_duplicate(self):
         key = ('CVA704', 'NZAA', 'NZWU', '2026-12-15T19:30Z')
         plan = {'id': '4992406', 'stage': 'cancelled', 'flight_no': 'CVA704', 'adep': 'NZAA', 'ades': 'NZWU', 'eobt': '2026-12-15T19:30:00Z'}

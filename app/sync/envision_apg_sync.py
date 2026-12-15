@@ -1994,6 +1994,39 @@ def _cancelled_plan_can_be_replaced(plan: dict, cached_id: int, flight_id: str,
     return True
 
 
+def _saved_delayed_plan_matches(plan: dict, cached_id: int, flight_id: str,
+                                key: tuple, cache: dict, existing_index: dict) -> bool:
+    """Validate the saved link against its previous APG time, not the new ETD."""
+    if not isinstance(plan, dict) or _plan_id_from_row(plan) != int(cached_id):
+        return False
+    if str(plan.get("status") or "").strip().lower() not in {"draft", "active"}:
+        return False
+    if str(plan.get("stage") or "").strip().lower() in {"cancelled", "canceled", "closed"}:
+        return False
+    owners = [str(fid) for fid, entry in cache.items() if isinstance(entry, dict) and str(entry.get("apg_id")) == str(cached_id)]
+    if owners != [str(flight_id)]:
+        return False
+    entry = cache.get(str(flight_id)) or {}
+    core = entry.get("core") or {}
+    prior = (core.get("flight_no"), core.get("adep"), core.get("ades"), _canon_eobt_to_utc_min_str(core.get("eobt")))
+    actual = _plan_key_from_apg_row(plan)
+    if not actual or actual[:3] != key[:3] or prior[:3] != key[:3]:
+        return False
+    previous_dt, actual_dt, target_dt = (_utc_min_dt_from_key(value) for value in (prior[3], actual[3], key[3]))
+    if not previous_dt or not actual_dt or not target_dt:
+        return False
+    if abs((actual_dt - previous_dt).total_seconds()) > 90 * 60:
+        return False
+    if actual_dt.astimezone(_get_local_tz()).date() != target_dt.astimezone(_get_local_tz()).date():
+        return False
+    for candidate, candidate_id in existing_index.items():
+        candidate_dt = _utc_min_dt_from_key(candidate[3]) if candidate and len(candidate) > 3 else None
+        if (candidate_id is not None and str(candidate_id) != str(cached_id) and candidate[:3] == key[:3]
+                and candidate_dt and candidate_dt.astimezone(_get_local_tz()).date() == target_dt.astimezone(_get_local_tz()).date()):
+            return False
+    return True
+
+
 def _cached_plan_owner_is_unambiguous(cache: dict, fid: str, plan_id: int,
                                        index: dict) -> bool:
     """Reject a plan claimed by another cached flight unless this flight is
@@ -3394,15 +3427,19 @@ def main(
         if plan_id_presence is None and prev_apg_id is not None:
             try:
                 cached_plan = apg_plan_get_details(apg_bearer, int(prev_apg_id))
-                replacing_cancelled_plan = _cancelled_plan_can_be_replaced(cached_plan, int(prev_apg_id), fid, key, cache, existing_index)
+                if _saved_delayed_plan_matches(cached_plan, int(prev_apg_id), fid, key, cache, existing_index):
+                    plan_id_presence = int(prev_apg_id)
+                else:
+                    replacing_cancelled_plan = _cancelled_plan_can_be_replaced(cached_plan, int(prev_apg_id), fid, key, cache, existing_index)
             except Exception:
                 logging.exception("Could not verify cached APG plan %s for flight %s", prev_apg_id, fid)
-            if not replacing_cancelled_plan:
+            if plan_id_presence is None and not replacing_cancelled_plan:
                 skipped += 1
                 logging.warning("Cached APG plan %s does not match flight %s; manual review required", prev_apg_id, fid)
                 _emit_flight_event(**base_evt, result="failed", reason="Cached APG plan does not match; manual review required", warnings=None)
                 continue
-            logging.info("Cached APG plan %s is cancelled; creating a replacement for flight %s", prev_apg_id, fid)
+            if replacing_cancelled_plan:
+                logging.info("Cached APG plan %s is cancelled; creating a replacement for flight %s", prev_apg_id, fid)
 
         # Visible *now* means only what presence index says (not cache)
         visible_now = plan_id_presence is not None
