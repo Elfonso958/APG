@@ -5989,6 +5989,7 @@
       row.innerHTML = `<div class="seat-label">${rowNum}</div>`;
 
       if (cfg.rowSeats?.[rowNum]) {
+        if (cfg.layoutKey === "SAAB_CIZ" && rowNum === 11 && cfg.rowSeats[rowNum].left.length === 2 && cfg.rowSeats[rowNum].right.length === 2) row.classList.add("saab-four-seat-last-row");
         const left = document.createElement("div"); left.className = "seat-block";
         appendSeatCells(left, rowNum, cfg.rowSeats[rowNum].left); row.appendChild(left);
         const aisle = document.createElement("div"); aisle.className = "seat-aisle"; row.appendChild(aisle);

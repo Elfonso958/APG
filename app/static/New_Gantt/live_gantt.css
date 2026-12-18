@@ -2371,3 +2371,6 @@ body[data-theme="dark"] .wb-inline-status.is-over {
 .seatmap-edit-row .seat-bag-config-seats { grid-column: 2 / -1; }
 .seatmap-add-row { display: flex; gap: 6px; margin-top: 8px; }
 .seatmap-add-row input { width: 65px; }
+
+/* The four-seat Saab rear row spans the aisle; align C/D with B/C above. */
+.saab-four-seat-last-row .seat-aisle + .seat-block { margin-left: -32px; }
