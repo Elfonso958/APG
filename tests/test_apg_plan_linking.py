@@ -34,6 +34,17 @@ class ApgPlanLinkingTests(unittest.TestCase):
         self.assertFalse(_saved_delayed_plan_matches(plan, 4992495, '81147', other_day, cache, {}))
         self.assertFalse(_saved_delayed_plan_matches(plan, 4992495, '81147', key, {'81147': {'apg_id': 4992495, 'core': {**core, 'eobt': '2026-12-15T18:00:00Z'}}}, {}))
 
+    def test_renumbered_draft_keeps_verified_saved_link(self):
+        key = ("CVA391", "NZCI", "NZAA", "2026-12-18T21:30Z")
+        plan = {"id": 4995515, "flight_no": "CVA392", "adep": "NZCI", "ades": "NZAA", "eobt": "2026-12-18T21:30:00Z", "status": "draft", "stage": "draft"}
+        cache = {"83331": {"apg_id": 4995515, "core": {"flight_no": "CVA392", "adep": "NZCI", "ades": "NZAA", "eobt": "2026-12-18T21:30:00Z"}}}
+        self.assertTrue(_saved_delayed_plan_matches(plan, 4995515, "83331", key, cache, {}))
+        self.assertFalse(_saved_delayed_plan_matches({**plan, "status": "active", "stage": "filed"}, 4995515, "83331", key, cache, {}))
+        self.assertFalse(_saved_delayed_plan_matches({**plan, "flight_no": "CVA999"}, 4995515, "83331", key, cache, {}))
+        self.assertFalse(_saved_delayed_plan_matches(plan, 4995515, "83331", key, {**cache, "other": {"apg_id": 4995515}}, {}))
+        self.assertFalse(_saved_delayed_plan_matches(plan, 4995515, "83331", key, cache, {key: 6000000}))
+        self.assertFalse(_saved_delayed_plan_matches(plan, 4995515, "83331", ("CVA391", "NZCI", "NZWN", key[3]), cache, {}))
+
     def test_recreate_only_after_confirmed_cancelled_plan_with_no_duplicate(self):
         key = ('CVA704', 'NZAA', 'NZWU', '2026-12-15T19:30Z')
         plan = {'id': '4992406', 'stage': 'cancelled', 'flight_no': 'CVA704', 'adep': 'NZAA', 'ades': 'NZWU', 'eobt': '2026-12-15T19:30:00Z'}

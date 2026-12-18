@@ -1996,7 +1996,7 @@ def _cancelled_plan_can_be_replaced(plan: dict, cached_id: int, flight_id: str,
 
 def _saved_delayed_plan_matches(plan: dict, cached_id: int, flight_id: str,
                                 key: tuple, cache: dict, existing_index: dict) -> bool:
-    """Validate the saved link against its previous APG time, not the new ETD."""
+    """Verify the saved plan against its prior identity and the current route/date."""
     if not isinstance(plan, dict) or _plan_id_from_row(plan) != int(cached_id):
         return False
     if str(plan.get("status") or "").strip().lower() not in {"draft", "active"}:
@@ -2010,7 +2010,12 @@ def _saved_delayed_plan_matches(plan: dict, cached_id: int, flight_id: str,
     core = entry.get("core") or {}
     prior = (core.get("flight_no"), core.get("adep"), core.get("ades"), _canon_eobt_to_utc_min_str(core.get("eobt")))
     actual = _plan_key_from_apg_row(plan)
-    if not actual or actual[:3] != key[:3] or prior[:3] != key[:3]:
+    if not actual or actual[:3] != prior[:3] or prior[1:3] != key[1:3]:
+        return False
+    # A changed flight number can be reconciled only on a confirmed draft;
+    # filed plans require the approved amendment process.
+    if prior[0] != key[0] and (str(plan.get("status") or "").strip().lower() != "draft"
+                              or str(plan.get("stage") or "").strip().lower() != "draft"):
         return False
     previous_dt, actual_dt, target_dt = (_utc_min_dt_from_key(value) for value in (prior[3], actual[3], key[3]))
     if not previous_dt or not actual_dt or not target_dt:
