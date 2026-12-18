@@ -2755,9 +2755,10 @@
       cfg.rows.forEach((rowNumber) => {
         let left = [...cfg.left];
         let right = [...cfg.right];
-        if (cfg.hasRow0C && rowNumber === 0) { left = []; right = ["C"]; }
-        if (cfg.lastRowMode === "4-inline" && rowNumber === cfg.rows[cfg.rows.length - 1]) { left = ["A", "B"]; right = ["C", "D"]; }
-        if (cfg.lastRowSeats && rowNumber === cfg.rows[cfg.rows.length - 1]) { left = [...cfg.lastRowSeats.left]; right = [...cfg.lastRowSeats.right]; }
+        if (cfg.rowSeats?.[rowNumber]) { left = [...cfg.rowSeats[rowNumber].left]; right = [...cfg.rowSeats[rowNumber].right]; }
+        else if (cfg.hasRow0C && rowNumber === 0) { left = []; right = ["C"]; }
+        if (!cfg.rowSeats && cfg.lastRowMode === "4-inline" && rowNumber === cfg.rows[cfg.rows.length - 1]) { left = ["A", "B"]; right = ["C", "D"]; }
+        if (!cfg.rowSeats && cfg.lastRowSeats && rowNumber === cfg.rows[cfg.rows.length - 1]) { left = [...cfg.lastRowSeats.left]; right = [...cfg.lastRowSeats.right]; }
         const leftSeats = left.map((column) => `${rowNumber}${column}`);
         const rightSeats = right.map((column) => `${rowNumber}${column}`);
         if (leftSeats.length === 2) freightPairs.push(leftSeats);
@@ -5607,20 +5608,26 @@
     });
   }
 
+  function withSeatmapLayout(cfg) {
+    const rows = seatmapLayouts[cfg.layoutKey];
+    if (rows) { cfg.rowSeats = rows; cfg.rows = Object.keys(rows).map(Number).sort((a, b) => a - b); }
+    return cfg;
+  }
+
   function seatmapConfigForFlight(f) {
     const reg = String(f.reg || "").toUpperCase();
     const type = String(f.aircraft_type || "").toUpperCase();
     const regKey = reg.replace(/[^A-Z0-9]/g, "");
     const configuredLayout = seatmapCustomRegistrations[regKey] || "";
     if (configuredLayout === "ATR72" || ((!configuredLayout) && (type.includes("ATR") || reg.startsWith("ZK-MC")))) {
-      return {
+      return withSeatmapLayout({
         rows: Array.from({ length: 17 }, (_, i) => i + 1),
         left: ["A", "B"],
         right: ["C", "D"],
         name: `ATR 72 (${reg || "Unknown"})`,
         layoutKey: "ATR72",
         jumpSeat: true,
-      };
+      });
     }
     if (["SAAB340", "SAAB_CIT", "SAAB_CIZ"].includes(configuredLayout) || ((!configuredLayout) && (type.includes("SAAB") || type.includes("SF3") || type.includes("SF340") || reg.startsWith("ZK-CI") || reg.startsWith("ZK-KR")))) {
       const cfg = {
@@ -5628,22 +5635,22 @@
         left: ["A"],
         right: ["B", "C"],
         name: `Saab 340 (${reg || "Unknown"})`,
-        layoutKey: configuredLayout || (reg === "ZK-CIT" || reg === "ZKCIT" ? "SAAB_CIT" : reg === "ZK-CIZ" || reg === "ZKCIZ" ? "SAAB_CIZ" : "SAAB340"),
+        layoutKey: configuredLayout || (reg === "ZK-CIT" || reg === "ZKCIT" ? "SAAB_CIT" : ["ZKCIZ", "ZKCIY", "ZKKRA"].includes(regKey) ? "SAAB_CIZ" : "SAAB340"),
         jumpSeat: true,
         hasRow0C: false,
         lastRowMode: null,
         lastRowSeats: null,
       };
-      if (configuredLayout === "SAAB_CIT" || reg === "ZK-CIT" || reg === "ZKCIT") {
+      if (configuredLayout === "SAAB_CIT" || (!configuredLayout && regKey === "ZKCIT")) {
         cfg.rows = [0].concat(cfg.rows);
         cfg.hasRow0C = true;
         cfg.lastRowSeats = { left: ["A"], right: ["C", "D"] };
       }
-      if (configuredLayout === "SAAB_CIZ" || reg === "ZK-CIZ" || reg === "ZKCIZ") {
+      if (configuredLayout === "SAAB_CIZ" || (!configuredLayout && ["ZKCIZ", "ZKCIY", "ZKKRA"].includes(regKey))) {
         cfg.name = `Saab 340B (${reg || "Unknown"})`;
         cfg.lastRowMode = "4-inline";
       }
-      return cfg;
+      return withSeatmapLayout(cfg);
     }
     return null;
   }
@@ -5981,6 +5988,15 @@
       row.className = "seat-row";
       row.innerHTML = `<div class="seat-label">${rowNum}</div>`;
 
+      if (cfg.rowSeats?.[rowNum]) {
+        const left = document.createElement("div"); left.className = "seat-block";
+        appendSeatCells(left, rowNum, cfg.rowSeats[rowNum].left); row.appendChild(left);
+        const aisle = document.createElement("div"); aisle.className = "seat-aisle"; row.appendChild(aisle);
+        const right = document.createElement("div"); right.className = "seat-block";
+        appendSeatCells(right, rowNum, cfg.rowSeats[rowNum].right); row.appendChild(right);
+        seatmapGrid.appendChild(row); return;
+      }
+
       if (cfg.hasRow0C && rowNum === 0) {
         const left = document.createElement("div");
         left.className = "seat-block";
@@ -6118,14 +6134,16 @@
     { key: "ATR72", name: "ATR 72 (ZK-MCO / ZK-MCU)", rows: Array.from({ length: 17 }, (_, i) => i + 1), columns: ["A", "B", "C", "D"] },
     { key: "SAAB340", name: "Saab 340", rows: Array.from({ length: 11 }, (_, i) => i + 1), columns: ["A", "B", "C"] },
     { key: "SAAB_CIT", name: "Saab 340 (ZK-CIT)", rows: [0, ...Array.from({ length: 11 }, (_, i) => i + 1)], columns: ["A", "B", "C"] },
-    { key: "SAAB_CIZ", name: "Saab 340B (ZK-CIZ)", rows: Array.from({ length: 11 }, (_, i) => i + 1), columns: ["A", "B", "C"] },
+    { key: "SAAB_CIZ", name: "Saab 340B (ZK-CIZ / ZK-CIY / ZK-KRA)", rows: Array.from({ length: 11 }, (_, i) => i + 1), columns: ["A", "B", "C"] },
   ];
   let seatBagExitSeats = {};
+  let seatmapLayouts = {};
   let seatmapCustomRegistrations = {};
   let exitSeatRestrictions = { passenger_types: ["CH", "CHD", "INF", "UMNR"], ssr_codes: ["UMNR", "INFT"] };
 
   function applySeatmapConfig(data) {
     seatBagExitSeats = data.exit_seats || {};
+    seatmapLayouts = data.layouts || {};
     seatmapCustomRegistrations = data.custom_registrations || {};
     exitSeatRestrictions = data.exit_restrictions || exitSeatRestrictions;
   }
@@ -6151,19 +6169,39 @@
 
   function renderSeatBagConfigMaps() {
     if (!seatBagConfigMaps) return;
-    seatBagConfigMaps.innerHTML = seatBagAircraftConfigs.map((cfg) => `
-      <section class="seat-bag-config-map" data-aircraft-key="${cfg.key}">
-        <h4>${escapeHtml(cfg.name)}</h4><p>Click an individual seat to mark or clear it as an emergency exit.</p>
-        <div class="seat-bag-config-rows">${cfg.rows.map((row) => `<div class="seat-bag-config-row"><b>${row}</b><div class="seat-bag-config-seats">${cfg.columns.map((column) => { const seat = `${row}${column}`; const isExit = (seatBagExitSeats[cfg.key] || []).includes(seat); return `<button type="button" class="seat-bag-config-seat ${isExit ? "is-exit" : ""}" data-exit-seat="${seat}" aria-pressed="${isExit}">${seat}</button>`; }).join("")}</div></div>`).join("")}</div>
-      </section>`).join("");
+    seatBagConfigMaps.innerHTML = seatBagAircraftConfigs.map((cfg) => {
+      const rows = seatmapLayouts[cfg.key] || {};
+      return `<section class="seat-bag-config-map" data-aircraft-key="${cfg.key}">
+        <h4>${escapeHtml(cfg.name)}</h4><p>Edit seat letters on each side of the aisle. Click a seat to mark it as an emergency exit. Changes apply to all registrations using this layout.</p>
+        <div class="seat-bag-config-rows">${Object.keys(rows).sort((a, b) => Number(a) - Number(b)).map((row) => {
+          const sides = rows[row];
+          const buttons = [...sides.left, ...sides.right].map((column) => { const seat = `${row}${column}`; const isExit = (seatBagExitSeats[cfg.key] || []).includes(seat); return `<button type="button" class="seat-bag-config-seat ${isExit ? "is-exit" : ""}" data-exit-seat="${seat}" aria-pressed="${isExit}">${seat}</button>`; }).join("");
+          return `<div class="seatmap-edit-row" data-row="${row}"><b>${row}</b><label>Left <input data-seat-side="left" value="${escapeHtml(sides.left.join(""))}" aria-label="Row ${row} left seats" maxlength="4"></label><label>Right <input data-seat-side="right" value="${escapeHtml(sides.right.join(""))}" aria-label="Row ${row} right seats" maxlength="4"></label><button type="button" data-remove-row aria-label="Remove row ${row}">?</button><div class="seat-bag-config-seats">${buttons}</div></div>`;
+        }).join("")}</div><div class="seatmap-add-row"><input type="number" min="0" max="99" placeholder="Row" aria-label="New row number" data-new-row><button type="button" data-add-row>Add row</button></div>
+      </section>`;
+    }).join("");
+    seatBagConfigMaps.querySelectorAll("[data-seat-side]").forEach((input) => input.addEventListener("change", () => {
+      const section = input.closest("[data-aircraft-key]"); const row = input.closest("[data-row]").dataset.row;
+      const sides = seatmapLayouts[section.dataset.aircraftKey][row];
+      const value = input.value.toUpperCase().replace(/[^A-Z]/g, "").split("");
+      const other = input.dataset.seatSide === "left" ? sides.right : sides.left;
+      if (new Set([...value, ...other]).size !== value.length + other.length || !value.length && !other.length) { seatBagConfigStatus.textContent = "Each row needs unique seat letters and at least one seat."; input.value = sides[input.dataset.seatSide].join(""); return; }
+      sides[input.dataset.seatSide] = value; seatBagConfigStatus.textContent = "Layout changed ? save to apply."; renderSeatBagConfigMaps();
+    }));
+    seatBagConfigMaps.querySelectorAll("[data-remove-row]").forEach((button) => button.addEventListener("click", () => {
+      const key = button.closest("[data-aircraft-key]").dataset.aircraftKey; const row = button.closest("[data-row]").dataset.row;
+      if (Object.keys(seatmapLayouts[key]).length <= 1) { seatBagConfigStatus.textContent = "A layout must have at least one row."; return; }
+      delete seatmapLayouts[key][row]; seatBagConfigStatus.textContent = "Layout changed ? save to apply."; renderSeatBagConfigMaps();
+    }));
+    seatBagConfigMaps.querySelectorAll("[data-add-row]").forEach((button) => button.addEventListener("click", () => {
+      const section = button.closest("[data-aircraft-key]"); const input = section.querySelector("[data-new-row]"); const raw = input.value;
+      if (!/^(0|[1-9][0-9]?)$/.test(raw) || seatmapLayouts[section.dataset.aircraftKey][raw]) { seatBagConfigStatus.textContent = "Enter a new row number from 0 to 99."; return; }
+      seatmapLayouts[section.dataset.aircraftKey][raw] = { left: ["A"], right: ["B", "C"] }; seatBagConfigStatus.textContent = "Row added ? edit its seats and save."; renderSeatBagConfigMaps();
+    }));
     seatBagConfigMaps.querySelectorAll("[data-exit-seat]").forEach((button) => button.addEventListener("click", () => {
-      const key = button.closest("[data-aircraft-key]")?.dataset.aircraftKey;
-      const seat = button.dataset.exitSeat;
-      if (!key || !/^\d+[A-D]$/.test(seat || "")) return;
-      const seats = new Set(seatBagExitSeats[key] || []);
-      seats.has(seat) ? seats.delete(seat) : seats.add(seat);
-      seatBagExitSeats[key] = [...seats].sort((a, b) => Number.parseInt(a, 10) - Number.parseInt(b, 10) || a.localeCompare(b));
-      renderSeatBagConfigMaps();
+      const key = button.closest("[data-aircraft-key]").dataset.aircraftKey; const seat = button.dataset.exitSeat;
+      const seats = new Set(seatBagExitSeats[key] || []); seats.has(seat) ? seats.delete(seat) : seats.add(seat);
+      seatBagExitSeats[key] = [...seats]; renderSeatBagConfigMaps();
     }));
   }
 
@@ -6396,11 +6434,12 @@
         ...(exitRestrictInfant?.checked ? ["INF"] : []),
       ];
       const ssr_codes = String(exitRestrictSsrs?.value || "").split(/[,\s]+/).map((code) => code.trim().toUpperCase()).filter(Boolean);
-      const resp = await fetch(seatBagExitRowsUrl, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ exit_seats: seatBagExitSeats, custom_registrations: seatmapCustomRegistrations, exit_restrictions: { passenger_types, ssr_codes } }) });
+      const resp = await fetch(seatBagExitRowsUrl, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ layouts: seatmapLayouts, exit_seats: seatBagExitSeats, custom_registrations: seatmapCustomRegistrations, exit_restrictions: { passenger_types, ssr_codes } }) });
       const data = await resp.json();
       if (!resp.ok || data.ok === false) throw new Error(data.error || "Unable to save seatmap config");
       applySeatmapConfig(data);
       renderSeatmapConfigRegistrations();
+      renderSeatBagConfigMaps();
       seatBagConfigStatus.textContent = "Saved.";
     } catch (err) { seatBagConfigStatus.textContent = err.message || String(err); }
     finally { saveSeatBagConfig.disabled = false; }

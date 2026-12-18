@@ -25,6 +25,36 @@ class FreightAllocationTest(unittest.TestCase):
         db.drop_all()
         self.ctx.pop()
 
+    @patch("app.views._current_apg_user")
+    def test_editable_layout_persists_and_controls_freight(self, current_user):
+        current_user.return_value.is_admin = True
+        initial = self.client.get("/api/dcs/seat-bag-exit-rows").get_json()
+        self.assertEqual(initial["layouts"]["SAAB_CIZ"]["11"], {"left": ["A", "B"], "right": ["C", "D"]})
+        initial["layouts"]["SAAB_CIZ"]["11"] = {"left": ["A"], "right": ["B", "C", "D"]}
+        initial["exit_seats"]["SAAB_CIZ"] = ["11D"]
+        response = self.client.put("/api/dcs/seat-bag-exit-rows", json=initial)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.client.get("/api/dcs/seat-bag-exit-rows").get_json()["exit_seats"]["SAAB_CIZ"], ["11D"])
+        for reg in ("ZK-CIZ", "ZK-CIY", "ZK-KRA"):
+            response = self.client.put("/api/dcs/freight/123", json={"seats": ["11A", "11B"], "freight_kg": 10, "aircraft_type": "SAAB", "reg": reg})
+            self.assertEqual(response.status_code, 400)
+            response = self.client.put("/api/dcs/freight/123", json={"seats": ["11C", "11D"], "freight_kg": 10, "aircraft_type": "SAAB", "reg": reg})
+            self.assertEqual(response.status_code, 400)
+
+    @patch("app.views._user_permissions", return_value={"operations"})
+    @patch("app.views._current_apg_user")
+    def test_layout_read_available_to_non_admin_write_forbidden(self, current_user, permissions):
+        current_user.return_value.is_admin = False
+        self.assertEqual(self.client.get("/api/dcs/seat-bag-exit-rows").status_code, 200)
+        self.assertEqual(self.client.put("/api/dcs/seat-bag-exit-rows", json={}).status_code, 403)
+
+    @patch("app.views._current_apg_user")
+    def test_duplicate_seat_letters_rejected(self, current_user):
+        current_user.return_value.is_admin = True
+        config = self.client.get("/api/dcs/seat-bag-exit-rows").get_json()
+        config["layouts"]["SAAB_CIZ"]["11"] = {"left": ["A", "B"], "right": ["B", "D"]}
+        self.assertEqual(self.client.put("/api/dcs/seat-bag-exit-rows", json=config).status_code, 400)
+
     def test_two_seats_share_one_tare_weight(self):
         response = self.client.put("/api/dcs/freight/123", json={"seats": ["2B", "2A"], "freight_kg": 100, "aircraft_type": "ATR72"})
         self.assertEqual(response.status_code, 200)

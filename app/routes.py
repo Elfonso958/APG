@@ -3324,10 +3324,29 @@ def _seat_bag_aircraft_key(aircraft_type: str = "", reg: str = "") -> str:
         return "ATR72"
     if reg_code == "ZKCIT":
         return "SAAB_CIT"
-    if reg_code == "ZKCIZ":
+    if reg_code in {"ZKCIZ", "ZKCIY", "ZKKRA"}:
         return "SAAB_CIZ"
     return "SAAB340"
 
+
+
+def _default_seatmap_layouts():
+    def rows(start, end, left, right):
+        return {str(row): {"left": list(left), "right": list(right)} for row in range(start, end + 1)}
+    atr = rows(1, 17, "AB", "CD")
+    saab = rows(1, 11, "A", "BC")
+    cit = rows(1, 11, "A", "BC")
+    cit["0"] = {"left": [], "right": ["C"]}
+    cit["11"] = {"left": ["A"], "right": ["C", "D"]}
+    ciz = rows(1, 11, "A", "BC")
+    ciz["11"] = {"left": ["A", "B"], "right": ["C", "D"]}
+    return {"ATR72": atr, "SAAB340": saab, "SAAB_CIT": cit, "SAAB_CIZ": ciz}
+
+
+def _seatmap_layouts(config):
+    defaults = _default_seatmap_layouts()
+    stored = config.get("layouts", {}) if isinstance(config, dict) else {}
+    return {key: stored.get(key, value) for key, value in defaults.items()}
 
 def _seat_bag_exit_seats(aircraft_type: str = "", reg: str = "") -> set[str]:
     """Return configured emergency-exit seats for an aircraft.
@@ -3342,15 +3361,20 @@ def _seat_bag_exit_seats(aircraft_type: str = "", reg: str = "") -> set[str]:
     except (TypeError, ValueError):
         values = {}
     key = _seat_bag_aircraft_key(aircraft_type, reg)
+    try:
+        seatmap_config = json.loads(cfg.seatmap_config_json or "{}") if cfg else {}
+    except (TypeError, ValueError):
+        seatmap_config = {}
+    layout = _seatmap_layouts(seatmap_config)[key]
     configured = values.get(key, []) if isinstance(values, dict) else []
-    letters = "ABCD" if key == "ATR72" else "ABC"
     result = set()
     for value in configured if isinstance(configured, list) else []:
         seat = str(value or "").strip().upper()
-        if re.fullmatch(r"\d+[A-D]", seat):
+        if re.fullmatch(r"\d+[A-Z]", seat):
             result.add(seat)
         elif seat.isdigit():
-            result.update(f"{int(seat)}{letter}" for letter in letters)
+            sides = layout.get(str(int(seat)), {})
+            result.update(f"{int(seat)}{letter}" for letter in sides.get("left", []) + sides.get("right", []))
     return result
 
 
@@ -3369,28 +3393,26 @@ def _valid_seat_bag_pair(seats: list[str], aircraft_type: str = "", reg: str = "
     row_number = parsed[0][0]
     if {str(seat).strip().upper() for seat in seats}.intersection(_seat_bag_exit_seats(aircraft_type, reg)):
         return False
-    letters = frozenset((parsed[0][1], parsed[1][1]))
-    type_code = str(aircraft_type or "").upper()
-    reg_code = str(reg or "").replace("-", "").upper()
-    is_atr = "ATR" in type_code or reg_code.startswith("ZKMC")
-    is_saab = any(code in type_code for code in ("SAAB", "SF3", "SF340")) or reg_code.startswith(("ZKCI", "ZKKR"))
-    if is_atr:
-        return letters in {frozenset(("A", "B")), frozenset(("C", "D"))}
-    if is_saab:
-        if reg_code == "ZKCIZ" and row_number == 11:
-            return letters in {frozenset(("A", "B")), frozenset(("C", "D"))}
-        if reg_code == "ZKCIT" and row_number == 11:
-            return letters == frozenset(("C", "D"))
-        return letters == frozenset(("B", "C"))
-    return False
+    cfg = db.session.get(AppConfig, 1)
+    try:
+        config = json.loads(cfg.seatmap_config_json or "{}") if cfg else {}
+    except (TypeError, ValueError):
+        config = {}
+    layout = _seatmap_layouts(config)[_seat_bag_aircraft_key(aircraft_type, reg)]
+    row = layout.get(str(row_number), {})
+    letters = {parsed[0][1], parsed[1][1]}
+    return any(len(side) == 2 and set(side) == letters for side in (row.get("left", []), row.get("right", [])))
+
 
 
 @api_bp.route("/dcs/seat-bag-exit-rows", methods=["GET", "PUT"])
 def api_dcs_seat_bag_exit_rows():
     from .views import _current_apg_user
     user = _current_apg_user()
-    if not user or not user.is_admin:
-        return jsonify({"ok": False, "error": "Only administrators can configure emergency-exit seats."}), 403
+    if not user:
+        return jsonify({"ok": False, "error": "Authentication required."}), 401
+    if request.method == "PUT" and not user.is_admin:
+        return jsonify({"ok": False, "error": "Only administrators can configure seatmaps."}), 403
     cfg = db.session.get(AppConfig, 1) or AppConfig(id=1)
     try:
         seatmap_config = json.loads(cfg.seatmap_config_json or "{}")
@@ -3402,17 +3424,36 @@ def api_dcs_seat_bag_exit_rows():
         incoming = payload.get("exit_seats", {})
         if not isinstance(incoming, dict):
             return jsonify({"ok": False, "error": "Emergency-exit seats must be an aircraft-to-seats map."}), 400
+        layouts = _seatmap_layouts(seatmap_config)
+        incoming_layouts = payload.get("layouts", layouts)
+        if not isinstance(incoming_layouts, dict) or set(incoming_layouts) != set(layouts):
+            return jsonify({"ok": False, "error": "All aircraft layouts are required."}), 400
+        clean_layouts = {}
+        for key, rows in incoming_layouts.items():
+            if not isinstance(rows, dict) or not rows or len(rows) > 100:
+                return jsonify({"ok": False, "error": f"Invalid rows for {key}."}), 400
+            clean_rows = {}
+            for row, sides in rows.items():
+                if not re.fullmatch(r"(?:0|[1-9][0-9]?)", str(row)) or not isinstance(sides, dict):
+                    return jsonify({"ok": False, "error": f"Invalid row in {key}."}), 400
+                left, right = sides.get("left"), sides.get("right")
+                if not isinstance(left, list) or not isinstance(right, list) or len(left) > 4 or len(right) > 4:
+                    return jsonify({"ok": False, "error": f"Invalid seat sides in {key} row {row}."}), 400
+                letters = left + right
+                if not letters or any(not isinstance(x, str) or not re.fullmatch(r"[A-Z]", x) for x in letters) or len(set(letters)) != len(letters):
+                    return jsonify({"ok": False, "error": f"Use unique seat letters in {key} row {row}."}), 400
+                clean_rows[str(row)] = {"left": left, "right": right}
+            clean_layouts[key] = clean_rows
         clean = {}
         for key in ("ATR72", "SAAB340", "SAAB_CIT", "SAAB_CIZ"):
             seats = incoming.get(key, [])
             if not isinstance(seats, list): return jsonify({"ok": False, "error": "Emergency-exit seats must be lists."}), 400
-            max_row = 17 if key == "ATR72" else 11
-            allowed_letters = "ABCD" if key == "ATR72" else "ABC"
+            valid_seats = {row + letter for row, sides in clean_layouts[key].items() for letter in sides["left"] + sides["right"]}
             clean_seats = set()
             for value in seats:
-                match = re.fullmatch(r"(\d+)([A-D])", str(value or "").strip().upper())
-                if match and 0 <= int(match.group(1)) <= max_row and match.group(2) in allowed_letters:
-                    clean_seats.add(match.group(0))
+                seat = str(value or "").strip().upper()
+                if seat in valid_seats:
+                    clean_seats.add(seat)
             clean[key] = sorted(clean_seats, key=lambda seat: (int(re.match(r"\d+", seat).group()), seat[-1]))
         cfg.seat_bag_exit_rows_json = json.dumps(clean)
         incoming_registrations = payload.get("custom_registrations", {})
@@ -3429,6 +3470,7 @@ def api_dcs_seat_bag_exit_rows():
         passenger_types = {str(value or "").strip().upper() for value in (incoming_restrictions.get("passenger_types") or [])}
         ssr_codes = {str(value or "").strip().upper() for value in (incoming_restrictions.get("ssr_codes") or [])}
         seatmap_config = {
+            "layouts": clean_layouts,
             "custom_registrations": custom_registrations,
             "exit_restrictions": {
                 "passenger_types": sorted(passenger_types.intersection({"CH", "CHD", "INF", "UMNR"})),
@@ -3444,6 +3486,7 @@ def api_dcs_seat_bag_exit_rows():
     return jsonify({
         "ok": True,
         "exit_seats": normalized,
+        "layouts": _seatmap_layouts(seatmap_config),
         "custom_registrations": seatmap_config.get("custom_registrations", {}),
         "exit_restrictions": seatmap_config.get("exit_restrictions", {"passenger_types": ["CH", "CHD", "INF", "UMNR"], "ssr_codes": ["UMNR", "INFT"]}),
     })

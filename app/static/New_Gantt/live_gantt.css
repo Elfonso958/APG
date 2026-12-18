@@ -2364,3 +2364,10 @@ body[data-theme="dark"] .wb-inline-status.is-over {
   .briefing-detail-cta { justify-content: flex-end; padding-right: 0; }
   .view-briefing dialog { width: calc(100vw - 16px); max-width: none; max-height: calc(100dvh - 16px); }
 }
+
+.seatmap-edit-row { display: grid; grid-template-columns: 24px 1fr 1fr auto; gap: 5px; align-items: center; padding: 6px; border: 1px solid var(--line); border-radius: 7px; }
+.seatmap-edit-row label { display: flex; align-items: center; gap: 4px; font-size: .7rem; }
+.seatmap-edit-row input { width: 55px; text-transform: uppercase; }
+.seatmap-edit-row .seat-bag-config-seats { grid-column: 2 / -1; }
+.seatmap-add-row { display: flex; gap: 6px; margin-top: 8px; }
+.seatmap-add-row input { width: 65px; }
