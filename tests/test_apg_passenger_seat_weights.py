@@ -150,6 +150,33 @@ class ApgPassengerSeatWeightTests(unittest.TestCase):
             {"10A": 86.0, "7C": 101.0},
         )
 
+    def test_infants_count_as_people_for_shared_assigned_and_unassigned_seats(self):
+        loading = [_station(seat) for seat in ("2C", "5B", "6A", "7C")]
+        flight = {"Passengers": [
+            {"PassengerType": "AD", "Seat": "2C", "Status": "Flown"},
+            {"PassengerType": "INF", "Seat": "2C", "Status": "Flown"},
+            {"PassengerType": "AD", "Seat": "5B", "Status": "Flown", "BookingReferenceID": "FAMILY", "Ssrs": [{"Code": "INFT"}]},
+            {"PassengerType": "INF", "Status": "Flown", "BookingReferenceID": "FAMILY"},
+            {"PassengerType": "INF", "Seat": "6A", "Status": "Flown"},
+            {"PassengerType": "AD", "Seat": "7C", "Status": "Flown"},
+        ]}
+        apply_dcs_passengers_to_apg_rows(loading, flight, aircraft_reg="ZK-CIZ")
+        loads = {row["label"]: row["customLoad"] for row in loading}
+        self.assertEqual((loads["Passenger 2C"]["mass"], loads["Passenger 2C"]["pob_count"]), (101, 2))
+        self.assertEqual((loads["Passenger 5B"]["mass"], loads["Passenger 5B"]["pob_count"]), (101, 2))
+        self.assertEqual((loads["Passenger 6A"]["mass"], loads["Passenger 6A"]["pob_count"]), (15, 1))
+        self.assertEqual(sum(load["pob_count"] for load in loads.values()), 6)
+
+    def test_unmatched_lap_infant_increases_fallback_seat_count(self):
+        loading = [_station("1A")]
+        flight = {"Passengers": [
+            {"PassengerType": "AD", "Seat": "1A", "Status": "Flown"},
+            {"PassengerType": "INF", "Status": "Flown"},
+        ]}
+        apply_dcs_passengers_to_apg_rows(loading, flight, aircraft_reg="ZK-CIZ")
+        self.assertEqual(loading[0]["customLoad"]["mass"], 101)
+        self.assertEqual(loading[0]["customLoad"]["pob_count"], 2)
+
     def test_umnr_and_child_ssrs_override_incorrect_adult_type(self):
         loading = [_station("10A"), _station("2B")]
         flight = {"Passengers": [

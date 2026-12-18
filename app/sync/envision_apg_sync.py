@@ -5409,12 +5409,11 @@ def apply_dcs_passengers_to_apg_rows(
             "pob_count": 1.0,
         }
 
-    # Infants with their own seat (rare)
+    # An infant may have a seat of their own or share an adult's DCS seat.
     for seat, mass in seated_infants:
-        seat_to_load[seat] = {
-            "mass": mass,
-            "pob_count": 1.0,
-        }
+        load = seat_to_load.setdefault(seat, {"mass": 0.0, "pob_count": 0.0})
+        load["mass"] += mass
+        load["pob_count"] += 1.0
 
     # --- Distribute lap infants across adult seats (86 + 15) ---
     total_lap_infants = len(lap_infants)  # keep original for logging
@@ -5424,6 +5423,7 @@ def apply_dcs_passengers_to_apg_rows(
         load = seat_to_load.get(parent_seat or "")
         if load:
             load["mass"] = float(load.get("mass", 0.0)) + configured_weight("INF", INFANT_MASS_KG)
+            load["pob_count"] = float(load.get("pob_count", 0.0)) + 1.0
         else:
             unmatched_lap_infants += 1
 
@@ -5439,6 +5439,7 @@ def apply_dcs_passengers_to_apg_rows(
             load = seat_to_load.get(seat)
             if load:
                 load["mass"] = float(load.get("mass", 0.0)) + configured_weight("INF", INFANT_MASS_KG)
+                load["pob_count"] = float(load.get("pob_count", 0.0)) + 1.0
 
             unmatched_lap_infants -= 1
             idx += 1
