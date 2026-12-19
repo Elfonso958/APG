@@ -5825,7 +5825,8 @@ def _build_manifest_html_and_ctx(
     crew: list[dict] = []
     if envision_flight_id:
         try:
-            crew = fetch_envision_crew_for_apg(envision_flight_id)
+            crew = [member for member in (fetch_envision_crew_for_apg(envision_flight_id) or [])
+                    if isinstance(member, dict) and str(member.get("name") or "").strip()]
         except Exception as e:
             current_app.logger.exception(
                 "Manifest build: fetch_envision_crew_for_apg failed for flight_id=%s: %s",

@@ -92,6 +92,27 @@ class JumpseatTests(unittest.TestCase):
         self.assertFalse(removed.get_json()['jumpseat_occupied'])
         self.assertEqual(removed.get_json()['jumpseat_name'], '')
 
+    @patch('app.routes.fetch_envision_crew_for_apg')
+    @patch('app.routes.fetch_dcs_for_flight', return_value={'Flights': []})
+    def test_manifest_excludes_blank_crew_from_list_and_count(self, fetch, crew):
+        crew.return_value = [
+            {'position': 'PIC', 'name': ''}, {'position': 'PIC', 'name': 'WILLIS Kevin'},
+            {'position': 'FO', 'name': 'SMITH Taihuka'}, {'position': 'FO', 'name': '   '},
+            {'position': 'FA', 'name': None}, {'position': 'FA', 'name': 'ADSETT Ella'},
+        ]
+        payload = {'dep': 'WAG', 'ades': 'AKL', 'date': '2026-12-19', 'designator': '3C', 'number': '705', 'envision_flight_id': 123}
+        response = self.client.post('/api/dcs/manifest_preview', json=payload)
+        self.assertEqual(response.status_code, 200)
+        html = response.get_json()['html']
+        self.assertEqual(html.count('<strong>PIC</strong>'), 1)
+        self.assertEqual(html.count('<strong>FO</strong>'), 1)
+        self.assertEqual(html.count('<strong>FA</strong>'), 1)
+        self.assertRegex(html, r'Operating crew</td>\s*<td[^>]*>3</td>')
+        crew.return_value = [{'position': 'PIC', 'name': ' '}, {'position': 'FO', 'name': None}]
+        html = self.client.post('/api/dcs/manifest_preview', json=payload).get_json()['html']
+        self.assertIn('No crew added', html)
+        self.assertRegex(html, r'Operating crew</td>\s*<td[^>]*>0</td>')
+
     @patch('app.routes.fetch_envision_crew_for_apg', return_value=[])
     @patch('app.routes.fetch_dcs_for_flight', return_value={'Flights': []})
     def test_manual_passenger_appears_on_empty_manifest(self, fetch, crew):
