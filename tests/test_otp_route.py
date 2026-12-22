@@ -9,9 +9,15 @@ from app.routes import api_bp
 
 
 class FakeOtpClient:
+    unresolved_ids = ()
+
     def fetch_otp_flights(self, date_from, date_to, page_size=500, include_details=True, chunk_days=31):
         self.args = (date_from, date_to, page_size, include_details, chunk_days)
         return [{"id": 1, "Route": "AKL-CHT", "departureScheduled": "2026-06-01T10:00:00Z"}]
+
+
+    def fetch_cached_otp_flights(self, *args, **kwargs):
+        return [dict(row, aircraftStatus="ACTIVE") for row in self.fetch_otp_flights(*args, **kwargs)]
 
 
 class OtpRouteTests(unittest.TestCase):
@@ -36,6 +42,10 @@ class OtpRouteTests(unittest.TestCase):
                 key_hash=PowerBiApiKey.hash_secret("test-powerbi-key"),
             ))
             db.session.commit()
+        # Operational routes require a signed-in user; Power BI still needs its key.
+        auth = patch("app.views._current_apg_user")
+        auth.start().return_value.is_admin = True
+        self.addCleanup(auth.stop)
         return app.test_client()
 
     def test_otp_flights_defaults_to_powerbi_date_range(self):
@@ -106,10 +116,12 @@ class OtpRouteTests(unittest.TestCase):
             headers={"X-API-Key": "test-powerbi-key"},
         )
         self.assertEqual(cached.status_code, 200)
-        self.assertEqual(
-            cached.get_json(),
-            [{"id": 1, "Route": "AKL-CHT", "departureScheduled": "2026-06-01T10:00:00Z"}],
-        )
+        row, = cached.get_json()
+        self.assertEqual(row["id"], 1)
+        self.assertEqual(row["Route"], "AKL-CHT")
+        self.assertEqual(row["departureScheduled"], "2026-06-01T10:00:00Z")
+        self.assertIs(row["Cancelled"], False)
+        self.assertIsNone(row["reportingStatus"])
 
     def test_otp_cache_requires_powerbi_api_key(self):
         client = self.create_client()

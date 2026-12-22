@@ -1,3 +1,4 @@
+import os
 import threading
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -29,8 +30,11 @@ _JOB_STATUS: dict[str, Any] = {
 NZ_TIMEZONE = ZoneInfo("Pacific/Auckland")
 
 
-def rolling_otp_cache_dates(*, today: date | None = None, lookback_days: int = 2) -> tuple[str, str]:
+def rolling_otp_cache_dates(*, today: date | None = None, lookback_days: int | None = None) -> tuple[str, str]:
     """Return the inclusive NZ-local cache window ending today."""
+    if lookback_days is None:
+        lookback_days = os.getenv("OTP_CACHE_LOOKBACK_DAYS") or 30
+    lookback_days = int(lookback_days)
     end = today or datetime.now(NZ_TIMEZONE).date()
     start = end - timedelta(days=max(0, lookback_days))
     return start.isoformat(), end.isoformat()
@@ -70,22 +74,25 @@ def _run_job(
     page_size: int,
     include_details: bool,
 ) -> None:
-    windows = _windows(_parse_date(date_from), _parse_date(date_to), window_days)
-    _update_status(windowsTotal=len(windows))
-
     try:
+        if min(window_days, chunk_days, page_size) < 1:
+            raise ValueError("OTP window, chunk and page sizes must be positive.")
+        windows = _windows(_parse_date(date_from), _parse_date(date_to), window_days)
+        if not windows:
+            raise ValueError("OTP start date must not exceed end date.")
+        _update_status(windowsTotal=len(windows))
         with app.app_context():
             client = build_envision_otp_client(app.config, app.logger)
             for window_from, window_to in windows:
                 _update_status(currentWindow=f"{window_from} to {window_to}")
-                rows = client.fetch_otp_flights(
+                rows = client.fetch_cached_otp_flights(
                     window_from,
                     window_to,
                     page_size=page_size,
                     include_details=include_details,
                     chunk_days=chunk_days,
                 )
-                result = upsert_otp_cache_rows(rows)
+                result = upsert_otp_cache_rows(rows, withheld_ids=client.unresolved_ids)
                 with _JOB_LOCK:
                     _JOB_STATUS["rows"] += len(rows)
                     _JOB_STATUS["created"] += result["created"]

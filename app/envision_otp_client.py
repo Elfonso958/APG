@@ -8,6 +8,8 @@ from typing import Any
 
 import requests
 
+from .otp_confirmations import FLEET, MANUAL, confirmation, foreign_operator, operator_name
+
 
 class EnvisionOtpError(RuntimeError):
     pass
@@ -226,12 +228,14 @@ def _to_int(value: Any) -> int | None:
 
 def _coerce_list(payload: Any, label: str) -> list[dict[str, Any]]:
     if isinstance(payload, list):
+        if label in {"Flights", "Registrations", "Flights/Crew"} and not all(isinstance(item, dict) for item in payload):
+            raise EnvisionFlightsFetchError(f"Malformed /{label} row.")
         return [item for item in payload if isinstance(item, dict)]
     if isinstance(payload, dict):
         for key in ("result", "data", "items", label):
             value = payload.get(key)
             if isinstance(value, list):
-                return [item for item in value if isinstance(item, dict)]
+                return _coerce_list(value, label)
     raise EnvisionFlightsFetchError(f"Unexpected /{label} response shape.")
 
 
@@ -417,18 +421,128 @@ def _friendly_aircraft_type(model: Any) -> str | None:
     return raw
 
 
+# Only the two complete Envision displays are cancellation evidence. A normal
+# "KMH (C206)" label or arbitrary parentheses are not cancellation markers.
+_CANCEL_DISPLAY = re.compile(
+    r"(?:(CANX)\s*)?\(\s*([A-Z0-9-]+)\s+\([^()]+\)\s*\)", re.I
+)
+
+
+def otp_reporting_fields(flight: dict[str, Any]) -> dict[str, Any]:
+    """Pure projection shared by fresh flights and pre-upgrade cached JSON."""
+    if flight.get("cancellationSource") == MANUAL:
+        item = confirmation(flight)
+        if item:
+            return {
+                "originalRegistration": item["registration"],
+                "registrationDisplay": item["display"],
+                "flightRegistrationDescription": None,
+                "cancellationSource": MANUAL,
+                "cancellationReason": flight.get("abortCancelCodeDescription") or None,
+                "Cancelled": True,
+                "reportingStatus": "Cancelled",
+            }
+    registration = flight.get("flightRegistrationDescription")
+    raw = flight.get("originalRegistration", registration)
+    display = flight.get("registrationDisplay") or raw or registration
+    marker = _CANCEL_DISPLAY.fullmatch(str(display or "").strip())
+    status = flight.get("flightStatusDescription")
+    normalized = str(status or "").strip().casefold()
+    reason = flight.get("abortCancelCodeDescription") or flight.get("cancellationReason")
+    source = None
+    if normalized in {"cancelled", "canceled"}:
+        source = "flightStatusDescription"
+    elif flight.get("cancelled") is True or flight.get("isCancelled") is True:
+        source = "cancelled" if flight.get("cancelled") is True else "isCancelled"
+    elif normalized == "not flown":
+        source = "flightStatusDescription"
+    elif marker:
+        source = "registrationDisplay:CANX" if marker[1] else "registrationDisplay:parenthesised"
+    elif flight.get("Cancelled") is True and (
+        "reportingStatus" not in flight or flight.get("cancellationSource") == "legacy:Cancelled"
+    ):
+        # Preserve previously published booleans, not a new inference from an abort.
+        source = "legacy:Cancelled"
+
+    fields = {
+        "originalRegistration": raw,
+        "registrationDisplay": display,
+        "cancellationSource": source,
+        "cancellationReason": reason if source and reason else None,
+        "Cancelled": source is not None,
+        "reportingStatus": "Cancelled" if source else status,
+    }
+    if marker:
+        fields["flightRegistrationDescription"] = marker[2].upper()
+    elif isinstance(registration, str):
+        clean = registration.strip()
+        label = re.fullmatch(r"([A-Z0-9-]+)\s+\([^()]+\)", clean, re.I)
+        fields["flightRegistrationDescription"] = label[1] if label else clean or None
+    else:
+        fields["flightRegistrationDescription"] = registration
+    return fields
+
+
+class OtpRow(dict):
+    """JSON-compatible row; supplied keys are internal, never serialized."""
+
+    def __init__(self, values, supplied=None):
+        super().__init__(values)
+        self.supplied = set(values if supplied is None else supplied)
+
+
+def cached_fleet_evidence(row):
+    """Legacy cache rows were admitted by the active-directory join."""
+    if row.get("_otpWithheld"):
+        return False
+    if row.get("cancellationSource") == MANUAL:
+        return confirmation(row) is not None
+    return not foreign_operator(row) and (
+        operator_name(row.get("aircraftOperator")) in FLEET
+        or _is_active_registration({"status": row.get("aircraftStatus"), "statusId": row.get("aircraftStatusId")})
+    )
+
+
+def _fleet_key(value):
+    return str(value or "").strip().upper().removeprefix("ZK-")
+
+
+def _reporting_registration(flight, by_id, by_reg):
+    """Return a unique corroborated assignment, or None for reconciliation."""
+    if foreign_operator(flight):
+        return None
+    ids = {str(flight[k]).strip() for k in ("flightRegistrationId", "registrationId", "regId",
+           "aircraftRegistrationId") if flight.get(k)}
+    names = set()
+    for key in ("flightRegistrationDescription", "aircraftRegistration", "registration", "reg",
+                "originalRegistration", "registrationDisplay"):
+        if flight.get(key):
+            parsed = otp_reporting_fields({"flightRegistrationDescription": flight[key]})
+            names.add(_fleet_key(parsed["flightRegistrationDescription"]))
+    if len(ids) > 1 or len(names) > 1:
+        return None
+    matches = by_id.get(next(iter(ids), ""), [])
+    if not matches:
+        matches = by_reg.get(next(iter(names), ""), [])
+    if len(matches) != 1:
+        return None
+    reg = matches[0]
+    if foreign_operator(reg) or (names and _fleet_key(reg.get("registration")) not in names):
+        return None
+    return reg
+
+
 def _registration_lookups(registrations: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     by_id: dict[str, dict[str, Any]] = {}
     by_reg: dict[str, dict[str, Any]] = {}
     for registration in registrations:
-        if not _is_active_registration(registration):
-            continue
         reg_id = str(registration.get("id") or "").strip()
         reg = _normalise_registration(registration.get("registration"))
         if reg_id:
             by_id[reg_id] = registration
         if reg:
-            by_reg[reg] = registration
+            if reg not in by_reg or _is_active_registration(registration):
+                by_reg[reg] = registration
     return by_id, by_reg
 
 
@@ -449,17 +563,17 @@ def _find_flight_registration(
     return None
 
 
-def _with_registration_details(flight: dict[str, Any], registration: dict[str, Any]) -> dict[str, Any]:
+AIRCRAFT_FIELDS = {
+    "aircraftType": "model", "aircraftModel": "model", "aircraftModelId": "modelId",
+    "aircraftStatus": "status", "aircraftStatusId": "statusId", "aircraftSerialNo": "serialNo",
+    "aircraftOperator": "operator", "aircraftAssetId": "assetId",
+}
+
+
+def _with_registration_details(flight, registration):
     row = dict(flight)
-    model = registration.get("model")
-    row["aircraftType"] = _friendly_aircraft_type(model)
-    row["aircraftModel"] = model
-    row["aircraftModelId"] = registration.get("modelId")
-    row["aircraftStatus"] = registration.get("status")
-    row["aircraftStatusId"] = registration.get("statusId")
-    row["aircraftSerialNo"] = registration.get("serialNo")
-    row["aircraftOperator"] = registration.get("operator")
-    row["aircraftAssetId"] = registration.get("assetId")
+    row.update({field: registration.get(key) for field, key in AIRCRAFT_FIELDS.items()})
+    row["aircraftType"] = _friendly_aircraft_type(registration.get("model"))
     return row
 
 
@@ -544,6 +658,7 @@ class EnvisionOtpClient:
         self.tenant = str(tenant or "").strip()
         self._employee_cache: dict[str, dict[str, Any]] = {}
         self._employee_cache_lock = Lock()
+        self.unresolved_ids = []
 
     def _headers(self, token: str | None = None) -> dict[str, str]:
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
@@ -577,6 +692,8 @@ class EnvisionOtpClient:
     def _fetch_flights_for_range(self, token: str, date_from: str, date_to: str, page_size: int) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         offset = 0
+        seen = set()
+        expected = None
         while True:
             params = {
                 "dateFrom": date_from,
@@ -592,14 +709,32 @@ class EnvisionOtpClient:
                     timeout=self.timeout,
                 )
                 resp.raise_for_status()
-                page = _coerce_list(resp.json() or [], "Flights")
-            except requests.RequestException as exc:
-                raise EnvisionFlightsFetchError(f"Envision flights fetch failed: {exc}") from exc
+                payload = resp.json()
+                if isinstance(payload, dict) and (payload.get("error") or payload.get("success") is False):
+                    raise EnvisionFlightsFetchError("Envision reported a flight retrieval error.")
+                page = _coerce_list(payload, "Flights")
+            except (requests.RequestException, ValueError) as exc:
+                raise EnvisionFlightsFetchError("Envision flights fetch failed.") from exc
 
-            rows.extend(page)
-            if len(page) < page_size:
+            if isinstance(payload, dict):
+                total = payload.get("totalCount", payload.get("total"))
+                if isinstance(total, int):
+                    expected = total
+            if not page:
+                if expected is not None and len(seen) < expected:
+                    raise EnvisionFlightsFetchError("Incomplete Envision flight result.")
+                if isinstance(payload, dict) and payload.get("hasMore") is True:
+                    raise EnvisionFlightsFetchError("Empty flight page with more results pending.")
                 break
-            offset += page_size
+            ids = {str(row.get("id") or "").strip() for row in page}
+            if "" in ids or not ids.difference(seen):
+                raise EnvisionFlightsFetchError("Invalid flight ID or pagination made no progress.")
+            seen.update(ids)
+            rows.extend(page)
+            # Servers may cap limit below the requested size.
+            offset += len(page)
+            if expected is not None and len(seen) > expected:
+                raise EnvisionFlightsFetchError("Inconsistent Envision flight total.")
         return rows
 
     def fetch_flights(
@@ -610,16 +745,20 @@ class EnvisionOtpClient:
         page_size: int,
         chunk_days: int = 31,
     ) -> list[dict[str, Any]]:
+        if page_size <= 0 or chunk_days <= 0:
+            raise EnvisionDateError("Page and chunk sizes must be positive.")
         rows: list[dict[str, Any]] = []
-        seen_ids: set[str] = set()
+        seen_ids = {}
         for chunk_from, chunk_to in _date_chunks(date_from, date_to, chunk_days=chunk_days):
             chunk_rows = self._fetch_flights_for_range(token, chunk_from, chunk_to, page_size)
             for row in chunk_rows:
                 flight_id = str(row.get("id") or "").strip()
                 if flight_id:
                     if flight_id in seen_ids:
+                        if seen_ids[flight_id] != row:
+                            raise EnvisionFlightsFetchError("Conflicting records for one Envision flight ID.")
                         continue
-                    seen_ids.add(flight_id)
+                    seen_ids[flight_id] = row
                 rows.append(row)
         return rows
 
@@ -631,8 +770,14 @@ class EnvisionOtpClient:
                 timeout=self.timeout,
             )
             resp.raise_for_status()
-            return _coerce_list(resp.json() or [], "Registrations")
-        except requests.RequestException as exc:
+            payload = resp.json()
+            if isinstance(payload, dict) and (payload.get("error") or payload.get("success") is False):
+                raise EnvisionFlightsFetchError("Envision reported a registration retrieval error.")
+            registrations = _coerce_list(payload, "Registrations")
+            if any(not (r.get("id") or r.get("registration")) for r in registrations):
+                raise EnvisionFlightsFetchError("Invalid registration lookup.")
+            return registrations
+        except (requests.RequestException, ValueError) as exc:
             raise EnvisionFlightsFetchError(f"Envision registrations fetch failed: {exc}") from exc
 
     def fetch_crew_positions(self, token: str) -> list[dict[str, Any]]:
@@ -655,7 +800,12 @@ class EnvisionOtpClient:
                 timeout=self.timeout,
             )
             resp.raise_for_status()
-            return _coerce_list(resp.json() or [], "Flights/Crew")
+            payload = resp.json()
+            if isinstance(payload, dict) and (
+                payload.get("error") or payload.get("partial") or payload.get("success") is False
+            ):
+                raise EnvisionFlightsFetchError("Crew unavailable.")
+            return _coerce_list(payload, "Flights/Crew")
         except requests.RequestException as exc:
             raise EnvisionFlightsFetchError(f"Envision flight crew fetch failed: {exc}") from exc
 
@@ -686,18 +836,52 @@ class EnvisionOtpClient:
             self._employee_cache[emp_id] = employee
         return employee
 
-    def filter_active_registration_flights(
+    def enrich_otp_registrations(
         self,
         flights: list[dict[str, Any]],
         registrations: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        by_id, by_reg = _registration_lookups(registrations)
-        active_flights: list[dict[str, Any]] = []
+        by_id, by_reg = {}, {}
+        for reg in registrations:
+            if reg.get("id"):
+                by_id.setdefault(str(reg["id"]).strip(), []).append(reg)
+            if reg.get("registration"):
+                by_reg.setdefault(_fleet_key(reg["registration"]), []).append(reg)
+        active = _registration_lookups([r for r in registrations if _is_active_registration(r)])
+        self.unresolved_ids = []
+        rows = []
         for flight in flights:
-            registration = _find_flight_registration(flight, by_id, by_reg)
-            if registration:
-                active_flights.append(_with_registration_details(flight, registration))
-        return active_flights
+            item = confirmation(flight, self.tenant)
+            if item:
+                # A conflicting directory must be reconciled, not silently
+                # overridden. The manual evidence does not need a live match.
+                candidates = by_reg.get(_fleet_key(item["registration"]), [])
+                if any(foreign_operator(candidate) for candidate in candidates):
+                    self.unresolved_ids.append(flight.get("id"))
+                    continue
+                confirmed = {**flight, "cancellationSource": MANUAL}
+                rows.append(OtpRow({**confirmed, **otp_reporting_fields(confirmed)}, confirmed))
+                continue
+            row = {**flight, **otp_reporting_fields(flight)}
+            reg = _reporting_registration(flight, by_id, by_reg)
+            legacy = _find_flight_registration(flight, *active)
+            if reg is None or (reg is not legacy and operator_name(reg.get("operator")) not in FLEET):
+                self.unresolved_ids.append(flight.get("id"))
+                continue
+            enriched = _with_registration_details(row, reg)
+            supplied = set(flight)
+            for field, key in AIRCRAFT_FIELDS.items():
+                if key in reg:
+                    supplied.add(field)
+            if "flightRegistrationDescription" in flight or "registrationDisplay" in flight:
+                supplied.update(("flightRegistrationDescription", "originalRegistration", "registrationDisplay"))
+            if ("flightRegistrationDescription" not in flight and flight.get("flightRegistrationId")
+                    and reg.get("registration") and not flight.get("originalRegistration")):
+                enriched["flightRegistrationDescription"] = reg["registration"]
+            rows.append(OtpRow(enriched, supplied))
+        if self.unresolved_ids:
+            self.logger.warning("OTP scope withheld %d flights; reconcile via dry-run.", len(self.unresolved_ids))
+        return rows
 
     def fetch_optional_section(self, token: str, flight_id: Any, section: str) -> Any:
         try:
@@ -707,7 +891,12 @@ class EnvisionOtpClient:
                 timeout=self.timeout,
             )
             resp.raise_for_status()
-            return resp.json() if resp.content else None
+            payload = resp.json() if resp.content else None
+            if isinstance(payload, dict) and (
+                payload.get("success") is False or payload.get("error") or payload.get("partial")
+            ):
+                return None
+            return payload
         except Exception as exc:
             self.logger.warning(
                 "Envision optional flight enrichment failed: flight_id=%s section=%s error=%s",
@@ -726,9 +915,35 @@ class EnvisionOtpClient:
         chunk_days: int = 31,
     ) -> list[dict[str, Any]]:
         token = self.authenticate()
+        # Public live endpoints retain their original active-only join and JSON.
+        flights = self.fetch_flights(token, date_from, date_to, page_size, chunk_days)
+        active = _registration_lookups([r for r in self.fetch_registrations(token) if _is_active_registration(r)])
+        matched = [_with_registration_details(f, reg) for f in flights
+                   if (reg := _find_flight_registration(f, *active))]
+        rows = self.enrich_otp_rows(token, matched, include_details=include_details)
+        for original, row in zip(matched, rows):
+            for key in otp_reporting_fields(original):
+                if key in original:
+                    row[key] = original[key]
+                else:
+                    row.pop(key, None)
+            status = str(original.get("flightStatusDescription") or "").lower()
+            row["Cancelled"] = ("cancel" in status or "not flown" in status
+                                or bool(original.get("abortCancelCodeDescription")))
+        return rows
+
+    def fetch_cached_otp_flights(self, date_from, date_to, page_size=500, include_details=True, chunk_days=31):
+        token = self.authenticate()
+        flights = self.fetch_otp_source(token, date_from, date_to, page_size, chunk_days)
+        return self.enrich_otp_rows(token, flights, include_details=include_details)
+
+    def fetch_otp_source(self, token, date_from, date_to, page_size, chunk_days):
         flights = self.fetch_flights(token, date_from, date_to, page_size, chunk_days=chunk_days)
-        registrations = self.fetch_registrations(token)
-        flights = self.filter_active_registration_flights(flights, registrations)
+        return self.enrich_otp_registrations(flights, self.fetch_registrations(token))
+
+    def enrich_otp_rows(
+        self, token: str, flights: list[dict[str, Any]], *, include_details: bool
+    ) -> list[dict[str, Any]]:
         if not flights:
             return []
 
@@ -803,22 +1018,68 @@ class EnvisionOtpClient:
             sections["crew"] = self.fetch_flight_crew(token, flight_id)
         except EnvisionFlightsFetchError as exc:
             self.logger.warning("Envision crew enrichment failed: flight_id=%s error=%s", flight_id, exc)
-            sections["crew"] = []
+            sections["crew"] = None
         sections["crew_positions"] = crew_positions
         sections["employee_lookup"] = lambda employee_id: self.fetch_employee(token, employee_id)
         return flatten_otp_flight(flight, sections)
 
 
+NUMERIC_FIELDS = {
+    "Passenger Expected": ("passengers", ["expected", "passengerExpected", "expectedPassengers"]),
+    "Passenger Male": ("passengers", ["male", "passengerMale", "actualMale"]),
+    "Passenger Female": ("passengers", ["female", "passengerFemale", "actualFemale"]),
+    "Passenger Expected Adult": ("passengers", ["expectedAdult", "expectedAdults", "passengerExpectedAdult"]),
+    "Passenger Expected Male": ("passengers", ["expectedMale", "passengerExpectedMale"]),
+    "Passenger Expected Female": ("passengers", ["expectedFemale", "passengerExpectedFemale"]),
+    "Passenger Expected Child": ("passengers", ["expectedChild", "expectedChildren", "passengerExpectedChild"]),
+    "Passenger Expected Infant": ("passengers", ["expectedInfant", "expectedInfants", "passengerExpectedInfant"]),
+    "Freight Expected": ("freight", ["expected", "freightExpected", "expectedFreight", "expectedWeight"]),
+    "Freight Actual": ("freight", ["actual", "freightActual", "actualFreight", "actualWeight"]),
+    "Baggage Actual Pieces": ("baggage", ["actualPieces", "baggageActualPieces"]),
+    "Baggage Expected Pieces": ("baggage", ["expectedPieces", "baggageExpectedPieces"]),
+    "Baggage Actual Weight": ("baggage", ["actualWeight", "baggageActualWeight"]),
+    "Baggage Expected Weight": ("baggage", ["expectedWeight", "baggageExpectedWeight"]),
+    "Fuel UOM Id": ("oil_fuel", ["fuelUomId", "fuelUOMId", "fuelUnitOfMeasureId"]),
+    "Fuel Carried From Last Journey": ("oil_fuel", ["fuelCarriedFromLastJourney", "carriedFromLastJourney"]),
+    "Fuel Uplift Planned": ("oil_fuel", ["fuelUpliftPlanned", "upliftPlanned"]),
+    "Fuel Uplift Actual": ("oil_fuel", ["fuelUpliftActual", "upliftActual"]),
+    "Departure Fuel": ("oil_fuel", ["departureFuel", "fuelDeparture"]),
+    "Arrival Fuel": ("oil_fuel", ["arrivalFuel", "fuelArrival"]),
+    "Oil Uplift": ("oil_fuel", ["oilUplift", "oilUpliftActual"]),
+    "Passenger Adult": ("passengers", ["adult", "adults", "passengerAdult", "actualAdult"]),
+    "Passenger Child": ("passengers", ["child", "children", "passengerChild", "actualChild"]),
+    "Passenger Infant": ("passengers", ["infant", "infants", "passengerInfant", "actualInfant"]),
+}
+
+PASSENGER_COUNTS = ("Passenger Adult", "Passenger Child", "Passenger Infant")
+
+
+def _supplied(payload, aliases):
+    """A missing/invalid field isn't an explicit null, including in wrapped lists."""
+    if isinstance(payload, list):
+        return all(_supplied(item, aliases) for item in payload)
+    if not isinstance(payload, dict) or payload.get("error") or payload.get("partial") or payload.get("success") is False:
+        return False
+    lookup = _dict_key_lookup(payload)
+    if any(_normalise_key(alias) in lookup for alias in aliases):
+        return True
+    return any(_supplied(lookup.get(key), aliases) for key in ("result", "data", "items")
+               if key in lookup)
+
+
 def flatten_otp_flight(flight: dict[str, Any], sections: dict[str, Any]) -> dict[str, Any]:
-    row = dict(flight)
+    row = OtpRow(flight, getattr(flight, "supplied", flight))
     dep_delay = _minutes_between(flight.get("departureActual"), flight.get("departureScheduled"))
     arr_delay = _minutes_between(flight.get("arrivalActual"), flight.get("arrivalScheduled"))
-    status = str(flight.get("flightStatusDescription") or "").lower()
 
-    passengers = sections.get("passengers")
-    freight = sections.get("freight")
-    baggage = sections.get("baggage")
-    oil_fuel = sections.get("oil_fuel")
+    numeric = {}
+    for key, (section, aliases) in NUMERIC_FIELDS.items():
+        payload = sections.get(section)
+        value = _first_value(payload, aliases)
+        numeric[key] = _to_number(value)
+        if _supplied(payload, aliases) and (value is None or numeric[key] is not None):
+            row.supplied.add(key)
+
     additional_oil_fuel = sections.get("additional_oil_fuel")
     additional_total, additional_details = _additional_oil_fuel_summary(additional_oil_fuel)
     delay_total, delay_codes, delay_details = _delay_summary(sections.get("delays"))
@@ -842,10 +1103,6 @@ def flatten_otp_flight(flight: dict[str, Any], sections: dict[str, Any]) -> dict
             )
         )
 
-    passenger_adult = _number(passengers, ["adult", "adults", "passengerAdult", "actualAdult"])
-    passenger_child = _number(passengers, ["child", "children", "passengerChild", "actualChild"])
-    passenger_infant = _number(passengers, ["infant", "infants", "passengerInfant", "actualInfant"])
-
     row.update(
         {
             "Route": f"{flight.get('departurePlaceDescription') or ''}-{flight.get('arrivalPlaceDescription') or ''}",
@@ -853,37 +1110,10 @@ def flatten_otp_flight(flight: dict[str, Any], sections: dict[str, Any]) -> dict
             "Arrival Delay Minutes": arr_delay,
             "Departure OTP": dep_delay is not None and dep_delay <= 15,
             "Arrival OTP": arr_delay is not None and arr_delay <= 15,
-            "Cancelled": (
-                "cancel" in status
-                or "not flown" in status
-                or bool(flight.get("abortCancelCodeDescription"))
-            ),
+            **otp_reporting_fields(flight),
             "Diverted": bool(flight.get("divertedPlaceDescription") or flight.get("divertedReason")),
-            "Passenger Expected": _number(passengers, ["expected", "passengerExpected", "expectedPassengers"]),
-            "Passenger Adult": passenger_adult,
-            "Passenger Male": _number(passengers, ["male", "passengerMale", "actualMale"]),
-            "Passenger Female": _number(passengers, ["female", "passengerFemale", "actualFemale"]),
-            "Passenger Child": passenger_child,
-            "Passenger Infant": passenger_infant,
-            "Passenger Expected Adult": _number(passengers, ["expectedAdult", "expectedAdults", "passengerExpectedAdult"]),
-            "Passenger Expected Male": _number(passengers, ["expectedMale", "passengerExpectedMale"]),
-            "Passenger Expected Female": _number(passengers, ["expectedFemale", "passengerExpectedFemale"]),
-            "Passenger Expected Child": _number(passengers, ["expectedChild", "expectedChildren", "passengerExpectedChild"]),
-            "Passenger Expected Infant": _number(passengers, ["expectedInfant", "expectedInfants", "passengerExpectedInfant"]),
-            "Passenger Actual Total": _sum_numbers([passenger_adult, passenger_child, passenger_infant]),
-            "Freight Expected": _number(freight, ["expected", "freightExpected", "expectedFreight", "expectedWeight"]),
-            "Freight Actual": _number(freight, ["actual", "freightActual", "actualFreight", "actualWeight"]),
-            "Baggage Actual Pieces": _number(baggage, ["actualPieces", "baggageActualPieces"]),
-            "Baggage Expected Pieces": _number(baggage, ["expectedPieces", "baggageExpectedPieces"]),
-            "Baggage Actual Weight": _number(baggage, ["actualWeight", "baggageActualWeight"]),
-            "Baggage Expected Weight": _number(baggage, ["expectedWeight", "baggageExpectedWeight"]),
-            "Fuel UOM Id": _number(oil_fuel, ["fuelUomId", "fuelUOMId", "fuelUnitOfMeasureId"]),
-            "Fuel Carried From Last Journey": _number(oil_fuel, ["fuelCarriedFromLastJourney", "carriedFromLastJourney"]),
-            "Fuel Uplift Planned": _number(oil_fuel, ["fuelUpliftPlanned", "upliftPlanned"]),
-            "Fuel Uplift Actual": _number(oil_fuel, ["fuelUpliftActual", "upliftActual"]),
-            "Departure Fuel": _number(oil_fuel, ["departureFuel", "fuelDeparture"]),
-            "Arrival Fuel": _number(oil_fuel, ["arrivalFuel", "fuelArrival"]),
-            "Oil Uplift": _number(oil_fuel, ["oilUplift", "oilUpliftActual"]),
+            **numeric,
+            "Passenger Actual Total": _sum_numbers([numeric[key] for key in PASSENGER_COUNTS]),
             "Additional Oil/Fuel Usage Total": additional_total,
             "Additional Oil/Fuel Details": additional_details,
             "Delay Codes": delay_codes,
@@ -892,6 +1122,30 @@ def flatten_otp_flight(flight: dict[str, Any], sections: dict[str, Any]) -> dict
             **crew_summary,
         }
     )
+    if "flightRegistrationDescription" in row.supplied:
+        row.supplied.update(("originalRegistration", "registrationDisplay"))
+    # A failed lookup or partial response must not erase a populated role.
+    if sections.get("crew") == []:
+        row.supplied.update(crew_summary)
+    elif sections.get("crew"):
+        row.supplied.update(k for k, v in crew_summary.items() if v is not None)
+    delays = sections.get("delays")
+    for payload, key, aliases in (
+        (delays, "Delay Minutes Total", ["delayMinutes", "minutes", "durationMinutes"]),
+        (delays, "Delay Codes", ["delayCode", "code"]),
+        (additional_oil_fuel, "Additional Oil/Fuel Usage Total", ["upliftUsage"]),
+    ):
+        if _supplied(payload, aliases):
+            row.supplied.add(key)
+    for payload, key, groups in (
+        (delays, "Delay Details", (["delayMinutes", "minutes", "durationMinutes"], ["delayCode", "code"],
+                                   ["delayCodeDescription", "description", "reason"],
+                                   ["remarks", "remark", "comments", "comment"], ["isArrival"])),
+        (additional_oil_fuel, "Additional Oil/Fuel Details",
+         ([name] for name in ("upliftUsage", "upliftType", "inputName", "location", "upliftUnitOfMeasure"))),
+    ):
+        if all(_supplied(payload, aliases) for aliases in groups):
+            row.supplied.add(key)
     return row
 
 

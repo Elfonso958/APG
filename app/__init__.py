@@ -313,7 +313,9 @@ def create_app():
         def _run_otp_cache_refresh_job():
             from .otp_cache_job import rolling_otp_cache_dates, start_otp_cache_job
 
-            date_from, date_to = rolling_otp_cache_dates(lookback_days=2)
+            date_from, date_to = rolling_otp_cache_dates(
+                lookback_days=app.config.get("OTP_CACHE_LOOKBACK_DAYS")
+            )
             started, status = start_otp_cache_job(
                 app,
                 date_from=date_from,

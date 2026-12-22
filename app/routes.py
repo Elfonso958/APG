@@ -6393,14 +6393,14 @@ def api_envision_otp_flights_cache_refresh():
 
     try:
         client = build_envision_otp_client(current_app.config, current_app.logger)
-        rows = client.fetch_otp_flights(
+        rows = client.fetch_cached_otp_flights(
             date_from,
             date_to,
             page_size=page_size,
             include_details=include_details,
             chunk_days=chunk_days,
         )
-        result = upsert_otp_cache_rows(rows)
+        result = upsert_otp_cache_rows(rows, withheld_ids=client.unresolved_ids)
         return jsonify(ok=True, dateFrom=date_from, dateTo=date_to, count=len(rows), **result)
     except EnvisionAuthError as exc:
         current_app.logger.exception("otp-flights cache refresh Envision authentication failed")

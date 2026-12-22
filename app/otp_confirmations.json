@@ -1,0 +1,26 @@
+[
+  {
+    "id": 83132, "operator": "Air Chathams", "flight": "3C1",
+    "from": "CHT", "to": "PIT",
+    "departureUTC": "2026-12-22T02:30:00Z", "arrivalUTC": "2026-12-22T14:50:00Z",
+    "statusId": 12, "status": "Planning",
+    "registration": "KMH", "display": "(KMH (C206))",
+    "evidence": "Jayden confirmed the bracketed Envision sector was cancelled; not replacement 83133."
+  },
+  {
+    "id": 83409, "operator": "Air Chathams", "flight": "3C3",
+    "from": "PIT", "to": "CHT",
+    "departureUTC": "2026-12-21T22:00:00Z", "arrivalUTC": "2026-12-21T22:20:00Z",
+    "statusId": 12, "status": "Planning",
+    "registration": "KMH", "display": "(KMH (C206))",
+    "evidence": "Jayden confirmed the bracketed Envision sector was cancelled; not opposite sector 83411."
+  },
+  {
+    "id": 83355, "operator": "Air Chathams", "flight": "3C340",
+    "from": "AKL", "to": "AKL",
+    "departureUTC": "2026-12-13T02:40:00Z", "arrivalUTC": "2026-12-13T03:40:00Z",
+    "statusId": 8, "status": "Cancelled",
+    "registration": "CIR", "display": "CANX (CIR (SF34B))",
+    "evidence": "Jayden confirmed CIR in the Envision cancellation listing; not completed flight 83366."
+  }
+]
