@@ -9,7 +9,7 @@ from app import db
 from app.config import Config
 from app.models import EnvisionOtpFlightCache
 from app.envision_otp_client import build_envision_otp_client
-from app.otp_cache import infer_otp_flight_date, merge_otp_row, stale_confirmations, upsert_otp_cache_rows
+from app.otp_cache import infer_otp_flight_date, merge_otp_row, otp_assignment_history, stale_confirmations, upsert_otp_cache_rows
 
 
 def _parse_date(value: str) -> date:
@@ -102,7 +102,9 @@ def main() -> int:
         client = build_envision_otp_client(app.config, app.logger)
         for first, last in _windows(start, end, args.window_days):
             token = client.authenticate()
-            rows = client.fetch_otp_source(token, first, last, args.page_size, args.chunk_days)
+            rows = client.fetch_otp_source(
+                token, first, last, args.page_size, args.chunk_days, history_lookup=otp_assignment_history,
+            )
             if client.unresolved_ids:
                 print(f"{first}..{last} withheld_ids={client.unresolved_ids}", flush=True)
             reconcile(

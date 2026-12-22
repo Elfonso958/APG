@@ -98,7 +98,7 @@ from .envision_otp_client import (
     parse_page_size,
     validate_date_range,
 )
-from .otp_cache import get_cached_otp_rows, parse_otp_cache_date, upsert_otp_cache_rows
+from .otp_cache import get_cached_otp_rows, otp_assignment_history, parse_otp_cache_date, upsert_otp_cache_rows
 
 api_bp = Blueprint("api", __name__)
 
@@ -6398,6 +6398,7 @@ def api_envision_otp_flights_cache_refresh():
             date_to,
             page_size=page_size,
             include_details=include_details,
+            history_lookup=otp_assignment_history,
             chunk_days=chunk_days,
         )
         result = upsert_otp_cache_rows(rows, withheld_ids=client.unresolved_ids)

@@ -16,7 +16,7 @@ class FakeOtpClient:
         return [{"id": 1, "Route": "AKL-CHT", "departureScheduled": "2026-06-01T10:00:00Z"}]
 
 
-    def fetch_cached_otp_flights(self, *args, **kwargs):
+    def fetch_cached_otp_flights(self, *args, history_lookup=None, **kwargs):
         return [dict(row, aircraftStatus="ACTIVE") for row in self.fetch_otp_flights(*args, **kwargs)]
 
 

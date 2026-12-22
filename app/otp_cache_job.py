@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from . import db
 from .envision_otp_client import build_envision_otp_client
-from .otp_cache import upsert_otp_cache_rows
+from .otp_cache import otp_assignment_history, upsert_otp_cache_rows
 
 
 _JOB_LOCK = threading.Lock()
@@ -90,6 +90,7 @@ def _run_job(
                     window_to,
                     page_size=page_size,
                     include_details=include_details,
+                    history_lookup=otp_assignment_history,
                     chunk_days=chunk_days,
                 )
                 result = upsert_otp_cache_rows(rows, withheld_ids=client.unresolved_ids)

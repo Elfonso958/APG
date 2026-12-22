@@ -8,7 +8,7 @@ from typing import Any
 
 import requests
 
-from .otp_confirmations import FLEET, MANUAL, confirmation, foreign_operator, operator_name
+from .otp_confirmations import ACTUALS, FLEET, MANUAL, confirmation, foreign_operator, operator_name
 
 
 class EnvisionOtpError(RuntimeError):
@@ -532,6 +532,77 @@ def _reporting_registration(flight, by_id, by_reg):
     return reg
 
 
+class HistoricalCancellation(OtpRow):
+    """An update-only reporting patch bound to the exact snapshot we verified."""
+
+    def __init__(self, source, prior, reg_id, registration):
+        values = {
+            **source, "originalRegistration": registration,
+            "originalRegistrationId": reg_id, "registrationDisplay": registration,
+        }
+        # Do not refresh operational details from a now-unassigned flight.
+        fields = {
+            "flightStatusId", "flightStatusDescription", "flightRegistrationId",
+            "flightRegistrationDescription", "originalRegistration", "originalRegistrationId",
+            "registrationDisplay", "abortCancelCodeId", "abortCancelCodeDescription",
+            "isCancelled", "cancelled",
+        }
+        super().__init__({**values, **otp_reporting_fields(values)}, fields & values.keys())
+        self.prior = prior
+
+
+def unassigned_cancellation(flight):
+    """Require the Envision Cancelled status pair, not a derived flag or abort."""
+    return (
+        flight.get("flightStatusId") == 8
+        and flight.get("flightStatusDescription") == "Cancelled"
+        and all(k in flight and flight[k] is None for k in
+                ("flightRegistrationId", "flightRegistrationDescription"))
+        and not any(flight.get(k) for k in (
+            "registrationId", "regId", "aircraftRegistrationId", "aircraftRegistration",
+            "registration", "reg", "originalRegistration", "registrationDisplay", "originalRegistrationId"))
+        and not any(flight.get(k) is False for k in ("isCancelled", "cancelled", "Cancelled"))
+        and not foreign_operator(flight)
+    )
+
+
+def _historical_cancellation(flight, prior, by_id, by_reg, tenant):
+    if not prior or not unassigned_cancellation(flight):
+        return None
+    if tenant and operator_name(tenant) not in FLEET:
+        return None
+    if (prior.get("_otpWithheld") or foreign_operator(prior)
+            or operator_name(prior.get("aircraftOperator")) not in FLEET
+            or prior.get("cancellationSource") == MANUAL
+            or (prior.get("flightStatusId"), prior.get("flightStatusDescription"))
+            not in {(12, "Planning"), (8, "Cancelled")}):
+        return None
+    if any(row.get(k) not in (None, "") for row in (flight, prior) for k in ACTUALS):
+        return None
+    for field in ("id", "flightNumberDescription", "departurePlaceDescription",
+                  "arrivalPlaceDescription", "departureScheduled", "arrivalScheduled"):
+        if not str(flight.get(field) or "").strip() or flight[field] != prior.get(field):
+            return None
+    for field in ("flightNumberId", "departurePlaceId", "arrivalPlaceId", "flightTypeId", "flightTypeDescription"):
+        if field in prior and field in flight and prior[field] != flight[field]:
+            return None
+
+    # A repeat refresh has null current assignment and the retained original pair.
+    reg_id = prior.get("flightRegistrationId")
+    name = prior.get("flightRegistrationDescription")
+    if reg_id is None and name is None and prior.get("flightStatusDescription") == "Cancelled":
+        reg_id, name = prior.get("originalRegistrationId"), prior.get("originalRegistration")
+    if not reg_id or not name or prior.get("originalRegistrationId") not in (None, reg_id):
+        return None
+    matches = by_id.get(str(reg_id), [])
+    if len(matches) != 1 or by_reg.get(_fleet_key(name)) != matches:
+        return None
+    reg = matches[0]
+    if operator_name(reg.get("operator")) not in FLEET or _reporting_registration(prior, by_id, by_reg) is not reg:
+        return None
+    return HistoricalCancellation(flight, prior, reg_id, name)
+
+
 def _registration_lookups(registrations: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     by_id: dict[str, dict[str, Any]] = {}
     by_reg: dict[str, dict[str, Any]] = {}
@@ -840,6 +911,8 @@ class EnvisionOtpClient:
         self,
         flights: list[dict[str, Any]],
         registrations: list[dict[str, Any]],
+        *,
+        history=None,
     ) -> list[dict[str, Any]]:
         by_id, by_reg = {}, {}
         for reg in registrations:
@@ -862,6 +935,13 @@ class EnvisionOtpClient:
                 confirmed = {**flight, "cancellationSource": MANUAL}
                 rows.append(OtpRow({**confirmed, **otp_reporting_fields(confirmed)}, confirmed))
                 continue
+            if history and unassigned_cancellation(flight):
+                patch = _historical_cancellation(
+                    flight, history.get(str(flight["id"])), by_id, by_reg, self.tenant
+                )
+                if patch is not None:
+                    rows.append(patch)
+                    continue
             row = {**flight, **otp_reporting_fields(flight)}
             reg = _reporting_registration(flight, by_id, by_reg)
             legacy = _find_flight_registration(flight, *active)
@@ -932,14 +1012,19 @@ class EnvisionOtpClient:
                                 or bool(original.get("abortCancelCodeDescription")))
         return rows
 
-    def fetch_cached_otp_flights(self, date_from, date_to, page_size=500, include_details=True, chunk_days=31):
+    def fetch_cached_otp_flights(self, date_from, date_to, page_size=500, include_details=True,
+                                 chunk_days=31, *, history_lookup=None):
         token = self.authenticate()
-        flights = self.fetch_otp_source(token, date_from, date_to, page_size, chunk_days)
+        flights = self.fetch_otp_source(
+            token, date_from, date_to, page_size, chunk_days, history_lookup=history_lookup,
+        )
         return self.enrich_otp_rows(token, flights, include_details=include_details)
 
-    def fetch_otp_source(self, token, date_from, date_to, page_size, chunk_days):
+    def fetch_otp_source(self, token, date_from, date_to, page_size, chunk_days, *, history_lookup=None):
         flights = self.fetch_flights(token, date_from, date_to, page_size, chunk_days=chunk_days)
-        return self.enrich_otp_registrations(flights, self.fetch_registrations(token))
+        ids = [str(f["id"]) for f in flights if unassigned_cancellation(f)]
+        history = history_lookup(ids) if history_lookup and ids else {}
+        return self.enrich_otp_registrations(flights, self.fetch_registrations(token), history=history)
 
     def enrich_otp_rows(
         self, token: str, flights: list[dict[str, Any]], *, include_details: bool
@@ -975,6 +1060,8 @@ class EnvisionOtpClient:
         *,
         include_details: bool,
     ) -> dict[str, Any]:
+        if isinstance(flight, HistoricalCancellation):
+            return flight
         try:
             return self.enrich_flight(token, flight, crew_positions, include_details=include_details)
         except Exception as exc:

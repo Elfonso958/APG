@@ -151,3 +151,24 @@ The local API schema documents GET /v1/IntegrationAuditLogs with entityId,
 entityType in the response, action, timestamp, oldValue and newValue. Flight
 coverage, UI actions and retention are unverified. Do not treat it as a
 flight history feed without validation. No audit requests are made by this code.
+
+## Unassigned cancellations with prior fleet evidence
+
+The cached refresh and this CLI can update an existing ID if Envision explicitly
+returns status 8 (Cancelled) and both current assignment fields are null. This
+is separate from the individual December confirmations. It never creates a
+row from history or changes the live join. Require matching ID, number, route
+and both raw scheduled timestamps; reject conflicting type/identity fields,
+actual operations, foreign operators, withheld records and completed statuses.
+Only a prior Planning (12) or Cancelled (8) row with an explicit Air Chathams
+operator and unique corroborating directory ID/registration pair qualifies.
+An inactive directory entry is acceptable; a missing or ambiguous one is not.
+
+The source status, null current assignment and available abort/cancel fields
+are retained. originalRegistration and originalRegistrationId carry the
+verified previous assignment, not a claim of a current aircraft. The evidence
+for cancellation is flightStatusDescription, not the prior assignment.
+Only reporting fields are merged; no crew, delay or operational sections
+are refreshed from an unassigned record. A changed cache snapshot stops
+the update for review. Preview and reconcile again after any conflicts.
+Rows older than the rolling lookback need a separately authorized backfill.

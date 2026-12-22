@@ -7,7 +7,7 @@ from flask import current_app
 
 from . import db
 from .envision_otp_client import (
-    PASSENGER_COUNTS, _sum_numbers, cached_fleet_evidence, flatten_otp_flight, otp_reporting_fields,
+    HistoricalCancellation, PASSENGER_COUNTS, _sum_numbers, cached_fleet_evidence, flatten_otp_flight, otp_reporting_fields,
 )
 from .models import EnvisionOtpFlightCache
 from .otp_confirmations import MANUAL, confirmation, confirmations
@@ -52,6 +52,25 @@ def infer_otp_reg(row: dict[str, Any]) -> str | None:
     return None
 
 
+def otp_assignment_history(ids):
+    """Read only candidate IDs. Release the connection before network enrichment."""
+    table = EnvisionOtpFlightCache.__table__
+    result = {}
+    with db.engine.connect() as conn:
+        for offset in range(0, len(ids), 500):
+            query = db.select(table.c.envision_flight_id, table.c.row_json).where(
+                table.c.envision_flight_id.in_(ids[offset:offset + 500])
+            )
+            for key, raw in conn.execute(query):
+                try:
+                    row = json.loads(raw)
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(row, dict) and str(row.get("id")) == key:
+                    result[key] = row
+    return result
+
+
 REPORT_INPUTS = {
     "flightStatusId", "flightStatusDescription", "flightRegistrationId",
     "flightRegistrationDescription", "originalRegistration", "registrationDisplay",
@@ -63,9 +82,15 @@ REPORT_INPUTS = {
 def merge_otp_row(old, incoming, *, reporting_only=False):
     """Apply only source-backed values; never treat flattened defaults as clears."""
     keys = set(getattr(incoming, "supplied", incoming))
-    if reporting_only:
+    if isinstance(incoming, HistoricalCancellation):
+        if old != incoming.prior:
+            raise ValueError("Historical OTP evidence changed; re-read before updating.")
+        reporting_only = True
+    elif reporting_only:
         keys &= REPORT_INPUTS
     row = dict(old)
+    if "flightRegistrationId" in keys and incoming.get("flightRegistrationId") is not None:
+        row.pop("originalRegistrationId", None)
     manual = incoming.get("cancellationSource") == MANUAL and confirmation(incoming)
     if manual:
         # A previously cached derived false is expected for Planning. Never
@@ -167,6 +192,8 @@ def upsert_otp_cache_rows(rows: list[dict[str, Any]], *, reporting_only=False, w
     for flight_id, row in unique.items():
         cached = EnvisionOtpFlightCache.query.filter_by(envision_flight_id=flight_id).first()
         if cached is None:
+            if isinstance(row, HistoricalCancellation):
+                raise ValueError("Historical OTP assignment no longer exists.")
             cached = EnvisionOtpFlightCache(
                 envision_flight_id=flight_id,
                 created_at=now,
